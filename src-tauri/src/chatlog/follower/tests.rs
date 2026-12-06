@@ -684,7 +684,7 @@ fn a_line_the_queue_cant_take_is_read_again_once_it_can() {
     fs::write(rig.dir.join("waiting.json"), "not a list").unwrap();
     rig.queue.lock().unwrap().reload();
     rig.append(&award("aw-9d2f6h1j", "Zoé Brûlé"));
-    // The name is announced each try; nothing is sent.
+    // Nothing is sent while the line waits.
     assert!(sent_items(&rig.pass()).is_empty());
     assert_eq!(rig.saved_offset(), 0);
     fs::remove_file(rig.dir.join("waiting.json")).unwrap();
