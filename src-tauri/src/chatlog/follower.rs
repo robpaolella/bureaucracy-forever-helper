@@ -57,8 +57,9 @@ pub fn log_in(version_folder: &Path) -> PathBuf {
 pub enum ChatEvent {
     /// The site acknowledged a line's operation, other than by refusing it.
     Sent(SentLine),
-    /// A handed line's item name, reported as soon as the line is handed on, so the window
-    /// can name the item if the site refuses the award. It is not a sent award.
+    /// An item's name, reported as soon as its line is handed on, so the window can name the
+    /// item if the site refuses the award. Nothing sends it yet: no source gives a name. It is
+    /// not a sent award.
     #[serde(rename_all = "camelCase")]
     ItemName { item: u32, item_name: String },
     /// An add-on line that was not used; nothing from it is kept.
@@ -128,7 +129,8 @@ pub enum LineKind {
 #[serde(rename_all = "camelCase")]
 pub struct SentLine {
     pub line: LineKind,
-    /// The game item id and name from the line's item link.
+    /// The game item id from the line's machine part. The name is never read from the line's text
+    /// (ADDON-SPEC 9.2), so it stays empty until the helper holds the site's item names.
     pub item: Option<u32>,
     pub item_name: Option<String>,
     /// The winner; none for an undo or a disenchant.
