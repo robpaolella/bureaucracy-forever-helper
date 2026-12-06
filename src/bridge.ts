@@ -247,7 +247,7 @@ const ADDON_PROGRESS_EVENT = "addon-progress";
 /** A chat log line whose operation the site acknowledged (`SentLine` in chatlog/follower.rs). */
 export interface SentLine {
   line: "award" | "replacement" | "undo";
-  /** The game item id and name from the line's item link. */
+  /** The game item id from the line's machine part; the name is empty until the helper holds the site's item names. */
   item: number | null;
   itemName: string | null;
   /** The winner; null for an undo or a disenchant. */
@@ -267,7 +267,24 @@ export interface SentLine {
 export type ChatEvent =
   | ({ kind: "sent" } & SentLine)
   | { kind: "itemName"; item: number; itemName: string }
-  | { kind: "ignored"; reason: "malformed" | "newerVersion" };
+  | { kind: "ignored"; reason: IgnoredReason };
+
+/** Why the follower ignored an add-on line (`Ignored` in chatlog/follower.rs). */
+export type IgnoredReason =
+  | "newerVersion"
+  | "unknownRaid"
+  | "severalRaids"
+  | "unknownBoss"
+  | "severalBosses"
+  | "garbled"
+  | "badKey"
+  | "badItem"
+  | "badRoll"
+  | "badMethod"
+  | "badWinner"
+  | "practiceMismatch"
+  | "noSender"
+  | "badTime";
 
 /** The event that carries each chat log event (`CHAT_LOG_EVENT` in chatlog/follower.rs). */
 const CHAT_LOG_EVENT = "chat-log";

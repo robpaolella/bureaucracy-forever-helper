@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   ACTIVITY_KEEP,
+  chatEvent,
   createActivityLog,
   guildTime,
   raidStart,
@@ -9,7 +10,7 @@ import {
   visibleActivity,
   type ActivityEvent,
 } from "./activity";
-import type { ReservesView } from "../bridge";
+import type { IgnoredReason, ReservesView } from "../bridge";
 import { GUILD_TIMEZONE } from "../guild";
 
 const NOW = new Date(2026, 9, 14, 20, 0).getTime();
@@ -93,5 +94,28 @@ describe("reservesEvent", () => {
       at: 1, tone: "warn", kind: "Reserves changed", text: "for Molten Core. Type /reload in game.",
     });
     expect(reservesEvent(view({ kind: "waiting" }), 1)).toBeUndefined();
+  });
+});
+
+describe("chatEvent for an ignored line", () => {
+  const reasons: IgnoredReason[] = [
+    "newerVersion", "unknownRaid", "severalRaids", "unknownBoss", "severalBosses", "garbled", "badKey",
+    "badItem", "badRoll", "badMethod", "badWinner", "practiceMismatch", "noSender", "badTime",
+  ];
+
+  it("words every reason for an officer, each differently, and never names a code or field", () => {
+    const texts = reasons.map((reason) => {
+      const line = chatEvent({ kind: "ignored", reason }, 1);
+      expect(line).toMatchObject({ tone: "warn", kind: "Ignored" });
+      return line?.text ?? "";
+    });
+    expect(new Set(texts).size).toBe(reasons.length);
+    for (const text of texts) expect(text).toMatch(/^a loot line/);
+    expect(texts.join(" ")).not.toMatch(/BF1|boss code|raid code|item id|\bfield\b|\bkey\b/i);
+  });
+
+  it("says a raid or boss is unknown in plain words", () => {
+    expect(chatEvent({ kind: "ignored", reason: "unknownRaid" }, 1)?.text).toContain("a raid this helper doesn’t know yet");
+    expect(chatEvent({ kind: "ignored", reason: "unknownBoss" }, 1)?.text).toContain("a boss not in this raid");
   });
 });

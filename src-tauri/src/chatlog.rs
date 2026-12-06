@@ -198,8 +198,6 @@ pub enum Malformed {
     Roll,
     Method,
     Winner,
-    NoItemLink,
-    ItemLinkMismatch,
     Practice,
     UnknownBoss,
     SeveralBosses,
@@ -309,8 +307,8 @@ fn read_line<Tz: TimeZone>(
         "BF1P" => true,
         _ => return Err(Malformed::Version),
     };
-    let human = &chat.text[..start];
-    if human.starts_with("[Practice] ") != practice {
+    // The rest of the human part is free text for people: never read (ADDON-SPEC 9.1).
+    if chat.text[..start].starts_with("[Practice] ") != practice {
         return Err(Malformed::Practice);
     }
     let fields = raw[1..]
@@ -341,12 +339,11 @@ fn read_line<Tz: TimeZone>(
     let op = match fields[0].as_str() {
         "A" => {
             let key = check_key(&fields[2], Malformed::Key)?;
-            Operation::Award(line.award(key, &fields[3..], human)?)
+            Operation::Award(line.award(key, &fields[3..])?)
         }
         "V" => {
             let id = check_key(&fields[2], Malformed::Id)?;
             let key = check_key(&fields[3], Malformed::Key)?;
-            item_links(human, None)?;
             Operation::Void(Void {
                 id,
                 raid: raid.id.clone(),
@@ -369,7 +366,7 @@ fn read_line<Tz: TimeZone>(
                 env: raid.env,
                 practice,
                 key,
-                award: Box::new(line.award(new_key, &fields[5..], human)?),
+                award: Box::new(line.award(new_key, &fields[5..])?),
                 at,
             })
         }
@@ -387,7 +384,7 @@ struct Line<'a> {
 
 impl Line<'_> {
     /// Builds an award from the fields `item;boss;method;roll;winner`.
-    fn award(&self, key: String, f: &[String], human: &str) -> Result<Award, Malformed> {
+    fn award(&self, key: String, f: &[String]) -> Result<Award, Malformed> {
         let item = digits(&f[0], 7).filter(|&n| n > 0).ok_or(Malformed::Item)?;
         let method = LootMethod::parse(&f[2]).ok_or(Malformed::Method)?;
         let roll = match f[3].as_str() {
@@ -403,7 +400,6 @@ impl Line<'_> {
             (LootMethod::DisenchantBank, _) | (_, "") => return Err(Malformed::Winner),
             (_, w) => Some(w.to_string()),
         };
-        item_links(human, Some(item))?;
         let boss = find_boss(&f[1], self.raid)?;
         Ok(Award {
             id: key,
@@ -462,27 +458,6 @@ fn check_key(s: &str, problem: Malformed) -> Result<String, Malformed> {
         Ok(s.to_string())
     } else {
         Err(problem)
-    }
-}
-
-/// The human part needs an item link; with `item`, every `|Hitem:` number must equal it.
-fn item_links(human: &str, item: Option<u32>) -> Result<(), Malformed> {
-    let mut found = false;
-    for (i, _) in human.match_indices("|Hitem:") {
-        let n: String = human[i + 7..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        match (digits(&n, 10), item) {
-            (Some(n), Some(item)) if n != item => return Err(Malformed::ItemLinkMismatch),
-            (Some(_), _) => found = true,
-            (None, _) => {}
-        }
-    }
-    if found {
-        Ok(())
-    } else {
-        Err(Malformed::NoItemLink)
     }
 }
 

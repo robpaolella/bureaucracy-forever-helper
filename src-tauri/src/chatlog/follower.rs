@@ -20,7 +20,7 @@
 //! - A last line without its line end is still being written and waits for the next pass.
 //! - A missing log does nothing; the log is read in pieces, never whole.
 
-use super::{parse_line_now, KnownRaid, LineResult, NamedRaid, Operation};
+use super::{parse_line_now, KnownRaid, LineResult, Malformed, NamedRaid, Operation};
 use crate::queue::{Ack, Queue, QueueError};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -57,8 +57,9 @@ pub fn log_in(version_folder: &Path) -> PathBuf {
 pub enum ChatEvent {
     /// The site acknowledged a line's operation, other than by refusing it.
     Sent(SentLine),
-    /// A handed line's item name, reported as soon as the line is handed on, so the window
-    /// can name the item if the site refuses the award. It is not a sent award.
+    /// An item's name, reported as soon as its line is handed on, so the window can name the
+    /// item if the site refuses the award. Nothing sends it yet: no source gives a name. It is
+    /// not a sent award.
     #[serde(rename_all = "camelCase")]
     ItemName { item: u32, item_name: String },
     /// An add-on line that was not used; nothing from it is kept.
@@ -68,10 +69,51 @@ pub enum ChatEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Ignored {
-    /// The line breaks the format (ADDON-SPEC 9.4).
-    Malformed,
     /// The line is in a newer format than this helper reads.
     NewerVersion,
+    /// The line is cut off, garbled or the wrong shape (ADDON-SPEC 9.4).
+    Garbled,
+    UnknownRaid,
+    SeveralRaids,
+    UnknownBoss,
+    SeveralBosses,
+    /// The line's id or key is not one the add-on makes.
+    BadKey,
+    BadItem,
+    BadRoll,
+    BadMethod,
+    BadWinner,
+    /// The `[Practice] ` mark and the machine part disagree.
+    PracticeMismatch,
+    NoSender,
+    BadTime,
+}
+
+impl From<Malformed> for Ignored {
+    fn from(m: Malformed) -> Self {
+        match m {
+            Malformed::SeveralMachineParts
+            | Malformed::Unclosed
+            | Malformed::TextAfterMachinePart
+            | Malformed::Version
+            | Malformed::Type
+            | Malformed::FieldCount
+            | Malformed::Escape
+            | Malformed::Raid => Self::Garbled,
+            Malformed::UnknownRaid => Self::UnknownRaid,
+            Malformed::SeveralRaids => Self::SeveralRaids,
+            Malformed::UnknownBoss => Self::UnknownBoss,
+            Malformed::SeveralBosses => Self::SeveralBosses,
+            Malformed::Id | Malformed::Key | Malformed::NewKey | Malformed::SameKey => Self::BadKey,
+            Malformed::Item => Self::BadItem,
+            Malformed::Roll => Self::BadRoll,
+            Malformed::Method => Self::BadMethod,
+            Malformed::Winner => Self::BadWinner,
+            Malformed::Practice => Self::PracticeMismatch,
+            Malformed::Sender => Self::NoSender,
+            Malformed::Time => Self::BadTime,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,7 +129,8 @@ pub enum LineKind {
 #[serde(rename_all = "camelCase")]
 pub struct SentLine {
     pub line: LineKind,
-    /// The game item id and name from the line's item link.
+    /// The game item id from the line's machine part. The name is never read from the line's text
+    /// (ADDON-SPEC 9.2), so it stays empty until the helper holds the site's item names.
     pub item: Option<u32>,
     pub item_name: Option<String>,
     /// The winner; none for an undo or a disenchant.
@@ -285,10 +328,8 @@ impl Follower {
     ) -> bool {
         let op = match parse_line_now(text, known) {
             LineResult::NotOurs => return true,
-            LineResult::Malformed(_) => {
-                events.push(ChatEvent::Ignored {
-                    reason: Ignored::Malformed,
-                });
+            LineResult::Malformed(why) => {
+                events.push(ChatEvent::Ignored { reason: why.into() });
                 return true;
             }
             LineResult::NeedsUpdate => {
@@ -300,7 +341,7 @@ impl Follower {
             LineResult::Operation(op) => op,
         };
         let value = op.to_json();
-        let sent = sent_line(&op, text, raids);
+        let sent = sent_line(&op, raids);
         if let (Some(item), Some(item_name)) = (sent.item, &sent.item_name) {
             early(ChatEvent::ItemName {
                 item,
@@ -454,7 +495,7 @@ fn hash(bytes: &[u8]) -> u64 {
     })
 }
 
-fn sent_line(op: &Operation, text: &str, raids: &[NamedRaid]) -> SentLine {
+fn sent_line(op: &Operation, raids: &[NamedRaid]) -> SentLine {
     let (line, award, raid, env, at) = match op {
         Operation::Award(a) => (LineKind::Award, Some(a), &a.raid, a.env, a.at),
         Operation::Replace(r) => (LineKind::Replacement, Some(&*r.award), &r.raid, r.env, r.at),
@@ -463,11 +504,11 @@ fn sent_line(op: &Operation, text: &str, raids: &[NamedRaid]) -> SentLine {
     let named = raids
         .iter()
         .find(|r| r.raid.id == *raid && r.raid.env == env);
-    let (link_item, item_name) = item_link(text);
     SentLine {
         line,
-        item: award.map(|a| a.item).or(link_item),
-        item_name,
+        item: award.map(|a| a.item),
+        // The name never comes from the line's text (ADDON-SPEC 9.2); the helper holds none yet.
+        item_name: None,
         character: award.and_then(|a| a.char.clone()),
         boss: award.map(|a| {
             named
@@ -478,20 +519,6 @@ fn sent_line(op: &Operation, text: &str, raids: &[NamedRaid]) -> SentLine {
         raid_name: named.map(|r| r.name.clone()).unwrap_or_default(),
         at,
     }
-}
-
-/// The item id and name of the line's first item link (`|Hitem:16805:…|h[Name]|h`).
-fn item_link(text: &str) -> (Option<u32>, Option<String>) {
-    let Some(at) = text.find("|Hitem:") else {
-        return (None, None);
-    };
-    let link = &text[at + 7..];
-    let id: String = link.chars().take_while(char::is_ascii_digit).collect();
-    let name = link
-        .split_once("|h[")
-        .and_then(|(_, rest)| rest.split_once("]|h"))
-        .map(|(name, _)| name.to_string());
-    (id.parse().ok(), name)
 }
 
 /// How often the follower looks at the log.

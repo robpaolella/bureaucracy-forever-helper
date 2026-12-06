@@ -341,18 +341,6 @@ fn rejects_malformed_lines() {
             award("SA0001;aw-9d2f6h1j;16805;ifron;DISENCHANT_BANK;;Zoé"),
             Malformed::Winner,
         ),
-        (
-            chat(&format!("Zoé gets it <BF1;A;{ok}>")),
-            Malformed::NoItemLink,
-        ),
-        (
-            chat("Undo: no longer <BF1;V;SA0001;vd-2s9t4w7y;aw-9d2f6h1j>"),
-            Malformed::NoItemLink,
-        ),
-        (
-            award("SA0001;aw-9d2f6h1j;16806;ifron;HR;91;Zoé"),
-            Malformed::ItemLinkMismatch,
-        ),
         (award_line(&format!("<BF1P;A;{ok}>")), Malformed::Practice),
         (
             chat(&format!("[Practice] {LINK} <BF1;A;{ok}>")),
@@ -577,4 +565,80 @@ fn parse_line_now_uses_this_computers_zone() {
         panic!("expected an award");
     };
     assert_eq!(award.at, want);
+}
+
+/// The log of the 2026-12-05 UBRS raid writes an item as its plain name, with no link code.
+const RAID_1205: [&str; 5] = [
+    "12/5 20:45:43.554  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Waylaid Crate: Artisan Parts → disenchant/bank <BF1;A;S7ZXFX;aw-d4fcc43t;248713;vfytb;DISENCHANT_BANK;;>",
+    "12/5 20:59:10.141  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Briarwood Reed → Mung Biss (soft reserve) <BF1;A;S7ZXFX;aw-yva34qrh;12930;oxhe7;SR;;Mung Biss>",
+    "12/5 21:11:01.933  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Dragoneye Coif of Nature Resistance → Mat Fraser (open roll, 65) <BF1;A;S7ZXFX;aw-ol002c2s;12953;n4vy8;OPEN_ROLL;65;Mat Fraser>",
+    "12/5 21:11:20.477  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Eye of Rend → Stylee Paladin (hard reserve) <BF1;A;S7ZXFX;aw-adp3ttwd;12587;01css;HR;;Stylee Paladin>",
+    "12/5 21:18:47.376  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Formula: Enchant 2H Weapon - Superior Impact → disenchant/bank <BF1;A;S7ZXFX;aw-io62lqyo;16247;vfytb;DISENCHANT_BANK;;>",
+];
+
+fn raid_1205() -> Vec<KnownRaid> {
+    vec![KnownRaid {
+        id: "cmabcdefg7zxfx".into(),
+        env: Env::Staging,
+        bosses: ["vfytb", "oxhe7", "n4vy8", "01css"]
+            .map(|code| format!("lb_{code}"))
+            .to_vec(),
+    }]
+}
+
+#[test]
+fn the_real_lines_of_the_1205_raid_give_awards_from_konvett_bureaucrat() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+    let awards: Vec<Award> = RAID_1205
+        .iter()
+        .map(|line| match parse_line(line, today, &Utc, &raid_1205()) {
+            LineResult::Operation(Operation::Award(a)) => a,
+            other => panic!("{line}: {other:?}"),
+        })
+        .collect();
+    assert!(awards
+        .iter()
+        .all(|a| a.sender == "Konvett Bureaucrat" && a.env == Env::Staging));
+    let seen: Vec<_> = awards
+        .iter()
+        .map(|a| (a.item, a.method, a.roll, a.char.as_deref()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (248713, LootMethod::DisenchantBank, None, None),
+            (12930, LootMethod::Sr, None, Some("Mung Biss")),
+            (12953, LootMethod::OpenRoll, Some(65), Some("Mat Fraser")),
+            (12587, LootMethod::Hr, None, Some("Stylee Paladin")),
+            (16247, LootMethod::DisenchantBank, None, None),
+        ]
+    );
+}
+
+#[test]
+fn the_human_part_is_never_read_so_any_text_or_link_number_will_do() {
+    let ok = "SA0001;aw-9d2f6h1j;16805;ifron;HR;91;Zoé Brûlé";
+    let other_link = LINK.replace("16805", "99999");
+    for human in ["", "anything at all", LINK, other_link.as_str()] {
+        assert!(
+            matches!(
+                parse(&chat(&format!("{human} <BF1;A;{ok}>"))),
+                LineResult::Operation(_)
+            ),
+            "{human}"
+        );
+    }
+    let undo = "<BF1;V;SA0001;vd-2s9t4w7y;aw-9d2f6h1j>";
+    for human in [
+        "Undo: Felheart Gloves is no longer awarded",
+        other_link.as_str(),
+    ] {
+        assert!(
+            matches!(
+                parse(&chat(&format!("{human} {undo}"))),
+                LineResult::Operation(Operation::Void(_))
+            ),
+            "{human}"
+        );
+    }
 }

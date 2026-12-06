@@ -181,11 +181,8 @@ fn only_add_on_lines_reach_the_queue_and_no_other_chat_is_kept() {
     rig.append(&replacement("rp-3n7b5x0c", "aw-9d2f6h1j", "aw-6k1m4v8z"));
     let events = rig.pass();
     assert_eq!(rig.ids(), ["aw-9d2f6h1j", "vd-2s9t4w7y", "rp-3n7b5x0c"]);
-    // Handing the lines on only names their item; nothing is sent yet.
-    assert!(sent_items(&events).is_empty(), "{events:?}");
-    assert!(events
-        .iter()
-        .all(|e| matches!(e, ChatEvent::ItemName { .. })));
+    // Handing the lines on sends nothing yet.
+    assert!(events.is_empty(), "{events:?}");
     rig.acknowledge_all();
     rig.pass();
     // Nothing the helper saved holds any other chat.
@@ -392,8 +389,7 @@ fn offline_then_back_loses_and_doubles_nothing() {
     rig.append(&award("aw-9d2f6h1j", "Zoé Brûlé"));
     rig.append(&award("aw-6k1m4v8z", "Bo Marsh"));
     // The site can't be reached: nothing is acknowledged, pass after pass.
-    // The first pass only names their items.
-    assert_eq!(rig.pass().len(), 2);
+    assert!(rig.pass().is_empty());
     for _ in 0..3 {
         assert!(rig.pass().is_empty());
     }
@@ -593,12 +589,8 @@ fn malformed_and_newer_lines_are_ignored_and_the_next_line_still_goes() {
     assert_eq!(
         events,
         [
-            ChatEvent::ItemName {
-                item: 16805,
-                item_name: "Felheart Gloves".into()
-            },
             ChatEvent::Ignored {
-                reason: Ignored::Malformed
+                reason: Ignored::Garbled
             },
             ChatEvent::Ignored {
                 reason: Ignored::NewerVersion
@@ -612,51 +604,6 @@ fn malformed_and_newer_lines_are_ignored_and_the_next_line_still_goes() {
         [(LineKind::Award, Some("Bo Marsh".into()))]
     );
     assert_eq!(rig.saved_offset(), rig.log_len());
-}
-
-#[test]
-fn a_handed_line_reports_its_item_name_before_the_site_answers() {
-    let mut rig = Rig::new();
-    rig.pass();
-    rig.append(&award("aw-9d2f6h1j", "Zoé Brûlé"));
-    let events = rig.pass();
-    assert_eq!(
-        events,
-        [ChatEvent::ItemName {
-            item: 16805,
-            item_name: "Felheart Gloves".into()
-        }]
-    );
-    assert_eq!(
-        serde_json::to_value(&events[0]).unwrap(),
-        json!({ "kind": "itemName", "item": 16805, "itemName": "Felheart Gloves" })
-    );
-    // A refusal still reports nothing further.
-    {
-        let mut queue = rig.queue.lock().unwrap();
-        let ops = queue.operations().unwrap().to_vec();
-        let refused = Ack::Rejected {
-            code: "unknown-sender".into(),
-        };
-        queue.remove_acknowledged(&ops[0], &refused).unwrap();
-    }
-    assert!(rig.pass().is_empty());
-}
-
-#[test]
-fn an_item_name_is_announced_before_its_operation_can_be_refused() {
-    let mut rig = Rig::new();
-    rig.pass();
-    rig.append(&award("aw-9d2f6h1j", "Zoé Brûlé"));
-    let queue = &rig.queue;
-    let mut waiting_when_named = None;
-    rig.follower
-        .pass(Some(&rig.log), Some(&raids()), queue, &mut |e| {
-            assert!(matches!(e, ChatEvent::ItemName { .. }));
-            waiting_when_named = Some(queue.lock().unwrap().operations().unwrap().len());
-        });
-    assert_eq!(waiting_when_named, Some(0));
-    assert_eq!(rig.ids(), ["aw-9d2f6h1j"]);
 }
 
 #[test]
@@ -676,8 +623,9 @@ fn a_sent_line_carries_what_the_window_shows() {
     let sent = |line, character: Option<&str>, boss: Option<&str>| {
         ChatEvent::Sent(SentLine {
             line,
-            item: Some(16805),
-            item_name: Some("Felheart Gloves".into()),
+            // An undo line names no item.
+            item: (line != LineKind::Undo).then_some(16805),
+            item_name: None,
             character: character.map(Into::into),
             boss: boss.map(Into::into),
             raid: "cm9xr2k4a0001".into(),
@@ -695,7 +643,7 @@ fn a_sent_line_carries_what_the_window_shows() {
     );
     assert_eq!(
         serde_json::to_value(&events[0]).unwrap(),
-        json!({ "kind": "sent", "line": "award", "item": 16805, "itemName": "Felheart Gloves",
+        json!({ "kind": "sent", "line": "award", "item": 16805, "itemName": null,
             "character": "Zoé Brûlé", "boss": "Lucifron", "raid": "cm9xr2k4a0001",
             "raidName": "Molten Core", "at": at })
     );
@@ -736,7 +684,7 @@ fn a_line_the_queue_cant_take_is_read_again_once_it_can() {
     fs::write(rig.dir.join("waiting.json"), "not a list").unwrap();
     rig.queue.lock().unwrap().reload();
     rig.append(&award("aw-9d2f6h1j", "Zoé Brûlé"));
-    // The name is announced each try; nothing is sent.
+    // Nothing is sent while the line waits.
     assert!(sent_items(&rig.pass()).is_empty());
     assert_eq!(rig.saved_offset(), 0);
     fs::remove_file(rig.dir.join("waiting.json")).unwrap();
@@ -794,5 +742,55 @@ fn the_tail_follows_the_log_in_the_game_folder() {
     assert_eq!(
         sent_items(&events.lock().unwrap()),
         [(LineKind::Award, Some("Zoé Brûlé".into()))]
+    );
+}
+
+#[test]
+fn an_ignored_line_says_why() {
+    let mut rig = Rig::new();
+    rig.pass();
+    for machine in [
+        "SZZZZZ;aw-9d2f6h1j;16805;ifron;HR;91;Zoé",
+        "SA0001;aw-9d2f6h1j;16805;zzzzz;HR;91;Zoé",
+        "SA0001;aw-9d2f6h1j;0;ifron;HR;91;Zoé",
+        "SA0001;aw-9d2f6h1j;16805;ifron;HR;191;Zoé",
+        "SA0001;aw-9d2f6h1j;16805;ifron;XX;91;Zoé",
+        "SA0001;aw-9d2f6h1j;16805;ifron;HR;91;",
+        "SA0001;short;16805;ifron;HR;91;Zoé",
+    ] {
+        rig.append(&format!("{RAID}Zoé gets it <BF1;A;{machine}>\n"));
+    }
+    rig.append(&format!("{RAID}Zoé gets it <BF1;A;SA0001\n"));
+    rig.append(&format!(
+        "{RAID}[Practice] Zoé gets it <BF1;V;SA0001;vd-2s9t4w7y;aw-9d2f6h1j>\n"
+    ));
+    let reasons: Vec<_> = rig
+        .pass()
+        .into_iter()
+        .map(|e| match e {
+            ChatEvent::Ignored { reason } => reason,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            Ignored::UnknownRaid,
+            Ignored::UnknownBoss,
+            Ignored::BadItem,
+            Ignored::BadRoll,
+            Ignored::BadMethod,
+            Ignored::BadWinner,
+            Ignored::BadKey,
+            Ignored::Garbled,
+            Ignored::PracticeMismatch,
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(ChatEvent::Ignored {
+            reason: Ignored::UnknownRaid
+        })
+        .unwrap(),
+        json!({ "kind": "ignored", "reason": "unknownRaid" })
     );
 }
