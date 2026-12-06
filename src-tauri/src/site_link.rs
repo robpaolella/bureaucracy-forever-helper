@@ -15,7 +15,7 @@ pub fn loot_log_url(site: Site, raid: Option<&str>) -> Option<String> {
                 && id
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-            plain.then(|| format!("{base}/members/calendar/{id}#raid-loot"))
+            plain.then(|| format!("{base}/members/calendar/{id}#loot-log-heading"))
         }
     }
 }
@@ -81,11 +81,11 @@ mod tests {
     fn opens_the_raid_page_loot_log_on_the_current_site() {
         assert_eq!(
             loot_log_url(Site::Production, Some("clx9_a-1")).as_deref(),
-            Some("https://www.bureauguild.com/members/calendar/clx9_a-1#raid-loot")
+            Some("https://www.bureauguild.com/members/calendar/clx9_a-1#loot-log-heading")
         );
         assert_eq!(
             loot_log_url(Site::Staging, Some("r1")).as_deref(),
-            Some("https://staging.bureauguild.com/members/calendar/r1#raid-loot")
+            Some("https://staging.bureauguild.com/members/calendar/r1#loot-log-heading")
         );
     }
 
