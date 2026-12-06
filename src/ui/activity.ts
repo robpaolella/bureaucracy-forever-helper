@@ -1,6 +1,6 @@
 // The activity log: today's events, newest first, at most the last 50 (design: "Today,
 // newest first. The last 50 are kept."). Feature issues add events; the window lists them.
-import type { ChatEvent, ReservesView } from "../bridge";
+import type { ChatEvent, IgnoredReason, ReservesView } from "../bridge";
 import { GUILD_TIMEZONE } from "../guild";
 import type { Tone } from "./components";
 
@@ -59,10 +59,24 @@ export function reservesEvent(view: ReservesView, at: number): ActivityEvent | u
   return undefined;
 }
 
-const IGNORED_TEXT = {
-  malformed: "a loot line the helper couldn’t read. Nothing was recorded from it.",
+const NOTHING_RECORDED = "Nothing was recorded from it.";
+
+const IGNORED_TEXT: Record<IgnoredReason, string> = {
   newerVersion: "a loot line from a newer version. Update the helper to read it.",
-} as const;
+  unknownRaid: `a loot line from a raid this helper doesn’t know yet. ${NOTHING_RECORDED}`,
+  severalRaids: `a loot line that fits more than one raid this helper knows. ${NOTHING_RECORDED}`,
+  unknownBoss: `a loot line for a boss not in this raid. ${NOTHING_RECORDED}`,
+  severalBosses: `a loot line that fits more than one boss in its raid. ${NOTHING_RECORDED}`,
+  garbled: `a loot line that was cut off or garbled. ${NOTHING_RECORDED}`,
+  badKey: `a loot line whose award reference the helper couldn’t read. ${NOTHING_RECORDED}`,
+  badItem: `a loot line whose item the helper couldn’t read. ${NOTHING_RECORDED}`,
+  badRoll: `a loot line with a roll outside 1 to 100. ${NOTHING_RECORDED}`,
+  badMethod: `a loot line with a way of awarding the item the helper doesn’t know. ${NOTHING_RECORDED}`,
+  badWinner: `a loot line with a missing or unexpected winner. ${NOTHING_RECORDED}`,
+  practiceMismatch: `a loot line only half marked as practice. ${NOTHING_RECORDED}`,
+  noSender: `a loot line with no name for who posted it. ${NOTHING_RECORDED}`,
+  badTime: `a loot line with a time the helper couldn’t read. ${NOTHING_RECORDED}`,
+};
 
 /** The line for a chat log event: sent awards and replacements, and ignored lines. An undo has none. */
 export function chatEvent(event: ChatEvent, at: number): ActivityEvent | undefined {

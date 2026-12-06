@@ -585,13 +585,13 @@ describe("live award lines", () => {
 
   it("shows ignored lines in amber, in Robert's words, and the next good line still shows", async () => {
     const { store, push } = await liveWindow();
-    push({ kind: "ignored", reason: "malformed" });
+    push({ kind: "ignored", reason: "unknownRaid" });
     push({ kind: "ignored", reason: "newerVersion" });
     push(sent());
     const [good, newer, bad] = store.get().activity;
     expect(good?.kind).toBe("Sent");
     expect(newer).toMatchObject({ tone: "warn", kind: "Ignored", text: "a loot line from a newer version. Update the helper to read it." });
-    expect(bad).toMatchObject({ tone: "warn", text: "a loot line the helper couldn’t read. Nothing was recorded from it." });
+    expect(bad).toMatchObject({ tone: "warn", text: "a loot line from a raid this helper doesn’t know yet. Nothing was recorded from it." });
     expect(store.get().sentTonight).toBe(1);
   });
 
