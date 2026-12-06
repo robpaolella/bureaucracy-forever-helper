@@ -716,6 +716,67 @@ describe("the sync states", () => {
     expect(awards(root).querySelector(".pill")?.textContent).toBe("2 refused");
   });
 
+  const coded = (...codes: string[]): SyncStatus => ({
+    kind: "refused",
+    otherSite: 0,
+    records: codes.map((code, i) => ({ id: `c${i}`, item: 19019, character: "Thessaly Ward", code })),
+  });
+
+  it("refused as not a WoW Forever item: says so in the row, the Activity line and the notice", async () => {
+    const { root, store, push, notify } = await connected();
+    push(coded("item-not-forever"));
+    expect(awards(root).querySelector(".msg")?.textContent).toBe(
+      "An award to Thessaly Ward wasn’t recorded: it’s not a WoW Forever item. Other awards are still sending.",
+    );
+    expect(awards(root).querySelector(".pill")?.textContent).toBe("1 refused");
+    expect(store.get().activity[0]).toMatchObject({ kind: "Refused", text: "to Thessaly Ward. It’s not a WoW Forever item." });
+    expect(notify).toHaveBeenCalledWith({
+      headline: "The site refused 1 award",
+      detail: "That item isn’t a WoW Forever item.",
+    });
+  });
+
+  it("refused as couldn’t be checked yet: says it will be sent again, with no loot log to check", async () => {
+    const { root, store, push, notify } = await connected();
+    push(coded("item-lookup-failed"));
+    expect(awards(root).querySelector(".msg")?.textContent).toBe(
+      "An award to Thessaly Ward couldn’t be checked by the site yet. It will be sent again. Other awards are still sending.",
+    );
+    expect(awards(root).querySelector("button")).toBeNull();
+    expect(root.querySelector(".status")?.textContent).toContain("The site couldn’t check 1 award yet");
+    expect(store.get().activity[0]).toMatchObject({
+      kind: "Not checked yet",
+      text: "to Thessaly Ward. The site couldn’t check it yet. It will be sent again.",
+    });
+    expect(notify).toHaveBeenCalledWith({
+      headline: "The site couldn’t check 1 award yet",
+      detail: "It will be sent again.",
+    });
+    push(coded("item-lookup-failed", "item-lookup-failed"));
+    expect(awards(root).querySelector(".msg")?.textContent).toBe(
+      "2 awards couldn’t be checked by the site yet. They will be sent again. Other awards are still sending.",
+    );
+    expect(notify).toHaveBeenLastCalledWith({
+      headline: "The site couldn’t check 1 award yet",
+      detail: "It will be sent again.",
+    });
+  });
+
+  it("refused with an unknown code keeps the usual words; mixed codes use the usual count wording", async () => {
+    const { root, push, notify } = await connected();
+    push(coded("something-new"));
+    expect(awards(root).querySelector(".msg")?.textContent).toBe(
+      "An award to Thessaly Ward wasn’t recorded. Check it on the loot log. Other awards are still sending.",
+    );
+    push(coded("something-new", "item-lookup-failed", "item-not-forever"));
+    expect(awards(root).querySelector(".msg")?.textContent).toBe(
+      "3 awards weren’t recorded. Check them on the loot log. Other awards are still sending.",
+    );
+    expect(awards(root).querySelector("button")?.textContent).toBe("Open the loot log");
+    expect(root.querySelector(".status")?.textContent).toContain("The site refused 3 awards");
+    expect(notify).toHaveBeenLastCalledWith({ headline: "The site refused 2 awards", detail: "Check them on the loot log." });
+  });
+
   it("refused: names the item once the chat log has shown it", async () => {
     let chat: (e: ChatEvent) => void = () => {};
     let push: (s: SyncStatus) => void = () => {};

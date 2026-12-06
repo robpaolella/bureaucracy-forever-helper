@@ -19,6 +19,20 @@ const awardsWord = (n: number) => (n === 1 ? "1 award" : `${n} awards`);
 const itemOf = (record: RefusedRecord, names: ItemNames) =>
   (record.item !== null ? names.get(record.item) : undefined) ?? undefined;
 
+const NOT_FOREVER = "item-not-forever";
+const LOOKUP_FAILED = "item-lookup-failed";
+const allLookupFailed = (records: RefusedRecord[]) => records.length > 0 && records.every((r) => r.code === LOOKUP_FAILED);
+const subjectOf = (record: RefusedRecord, names: ItemNames) =>
+  [itemOf(record, names) ?? "An award", record.character ? `to ${record.character}` : ""].filter(Boolean).join(" ");
+
+/** What happened to one award, by the site's code, for the Awards row. */
+function reasonOf(record: RefusedRecord, names: ItemNames): string {
+  const subject = subjectOf(record, names);
+  if (record.code === NOT_FOREVER) return `${subject} wasn’t recorded: it’s not a WoW Forever item.`;
+  if (record.code === LOOKUP_FAILED) return `${subject} couldn’t be checked by the site yet. It will be sent again.`;
+  return `${subject} wasn’t recorded. Check it on the loot log.`;
+}
+
 const KEPT_AWARDS: ChainRow = { tone: "stop", word: "Waiting", detail: "Kept until they can send" };
 
 /** The headline, the rows and the problem's own message for one sync status, or nothing to add. */
@@ -49,18 +63,26 @@ function problem(
     case "refused": {
       const n = sync.records.length;
       const [only] = sync.records;
+      const waiting = allLookupFailed(sync.records);
       const text =
         n === 1 && only
-          ? `${[itemOf(only, names) ?? "An award", only.character ? `to ${only.character}` : ""].filter(Boolean).join(" ")} wasn’t recorded. Check it on the loot log. Other awards are still sending.`
-          : `${n} awards weren’t recorded. Check them on the loot log. Other awards are still sending.`;
+          ? `${reasonOf(only, names)} Other awards are still sending.`
+          : waiting
+            ? `${n} awards couldn’t be checked by the site yet. They will be sent again. Other awards are still sending.`
+            : `${n} awards weren’t recorded. Check them on the loot log. Other awards are still sending.`;
       return {
-        status: { tone: "warn", word: "Needs you", title: `The site refused ${awardsWord(n)}` },
+        status: waiting
+          ? { tone: "warn", word: "Waiting", title: `The site couldn’t check ${awardsWord(n)} yet` }
+          : { tone: "warn", word: "Needs you", title: `The site refused ${awardsWord(n)}` },
         awards: {
           tone: "warn",
-          word: `${n} refused`,
+          word: waiting ? `${n} waiting` : `${n} refused`,
           detail: "Others still sending",
           broken: true,
-          message: { text, action: { label: "Open the loot log", variant: "secondary", onClick: actions.openLootLog } },
+          // Nothing is needed from the officer while the site will be asked again.
+          message: waiting
+            ? { text }
+            : { text, action: { label: "Open the loot log", variant: "secondary", onClick: actions.openLootLog } },
         },
       };
     }
@@ -187,22 +209,32 @@ export function syncNews(
       const fresh = sync.records.filter((r) => !told.refused.has(r.id));
       fresh.forEach((r) => told.refused.add(r.id));
       if (fresh.length === 0) break;
-      const events = fresh.map<ActivityEvent>((r) => ({
-        at,
-        tone: "stop",
-        kind: "Refused",
-        strong: itemOf(r, names) ?? "An award",
-        text: `${r.character ? `to ${r.character}. ` : ""}Check it on the loot log.`,
-      }));
+      const events = fresh.map<ActivityEvent>((r) => {
+        const who = r.character ? `to ${r.character}. ` : "";
+        if (r.code === LOOKUP_FAILED) {
+          return { at, tone: "stop", kind: "Not checked yet", strong: itemOf(r, names) ?? "An award", text: `${who}The site couldn’t check it yet. It will be sent again.` };
+        }
+        const why = r.code === NOT_FOREVER ? "It’s not a WoW Forever item." : "Check it on the loot log.";
+        return { at, tone: "stop", kind: "Refused", strong: itemOf(r, names) ?? "An award", text: `${who}${why}` };
+      });
       const [only] = fresh;
       const item = only && fresh.length === 1 ? itemOf(only, names) : undefined;
-      return {
-        events,
-        notice: {
-          headline: `The site refused ${awardsWord(fresh.length)}`,
-          detail: fresh.length > 1 ? "Check them on the loot log." : item ? `Check ${item} on the loot log.` : "Check the loot log.",
-        },
-      };
+      if (allLookupFailed(fresh)) {
+        return {
+          events,
+          notice: {
+            headline: `The site couldn’t check ${awardsWord(fresh.length)} yet`,
+            detail: fresh.length > 1 ? "They’ll be sent again." : item ? `${item} will be sent again.` : "It will be sent again.",
+          },
+        };
+      }
+      const detail =
+        fresh.length > 1
+          ? "Check them on the loot log."
+          : only?.code === NOT_FOREVER
+            ? item ? `${item} isn’t a WoW Forever item.` : "That item isn’t a WoW Forever item."
+            : item ? `Check ${item} on the loot log.` : "Check the loot log.";
+      return { events, notice: { headline: `The site refused ${awardsWord(fresh.length)}`, detail } };
     }
   }
   return { events: [] };

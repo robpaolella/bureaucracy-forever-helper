@@ -299,6 +299,16 @@ export const demoStates: Record<string, DemoState> = {
     [{ at: 0, tone: "stop", kind: "Refused", strong: "Bindings of the Windseeker", text: "to Thessaly Ward. Check it on the loot log." }],
     11,
   ),
+  "refused-not-forever": syncing(
+    { kind: "refused", otherSite: 0, records: [{ id: "a", item: 19019, character: "Thessaly Ward", code: "item-not-forever" }] },
+    [{ at: 0, tone: "stop", kind: "Refused", strong: "Bindings of the Windseeker", text: "to Thessaly Ward. It’s not a WoW Forever item." }],
+    11,
+  ),
+  "refused-lookup-failed": syncing(
+    { kind: "refused", otherSite: 0, records: [{ id: "a", item: 19019, character: "Thessaly Ward", code: "item-lookup-failed" }] },
+    [{ at: 0, tone: "stop", kind: "Not checked yet", strong: "Bindings of the Windseeker", text: "to Thessaly Ward. The site couldn’t check it yet. It will be sent again." }],
+    11,
+  ),
   revoked: syncing(
     { kind: "keyStopped" },
     [{ at: 0, tone: "stop", kind: "Key refused", text: "by the guild site. Awards are kept." }],
