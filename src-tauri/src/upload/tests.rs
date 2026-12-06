@@ -79,6 +79,8 @@ struct FakeSite {
     stored: RefCell<Vec<(Site, Value)>>,
     reject: HashMap<String, String>,
     pending: RefCell<HashSet<String>>,
+    /// Records refused `item-lookup-failed` until removed from here.
+    lookup_failed: RefCell<HashSet<String>>,
 }
 
 impl FakeSite {
@@ -117,6 +119,9 @@ impl FakeSite {
                 }
                 if site == Site::Production && op["practice"] == json!(true) {
                     return json!({ "id": id, "status": "rejected", "code": "practice-refused" });
+                }
+                if self.lookup_failed.borrow().contains(id) {
+                    return json!({ "id": id, "status": "rejected", "code": "item-lookup-failed" });
                 }
                 if self.pending.borrow().contains(id) {
                     return json!({ "id": id, "status": "pending" });
@@ -879,4 +884,113 @@ fn the_site_client_reports_no_answer_without_the_key() {
         .post_operations(Site::Production, &key(KEY), "{}")
         .unwrap_err();
     assert!(!problem.contains(KEY));
+}
+
+#[test]
+fn an_award_the_site_could_not_check_stays_queued_is_named_once_and_is_sent_again() {
+    let (mut queue, _) = queue_with(&[
+        award("aw-1111aaaa", "staging"),
+        award("aw-2222aaaa", "staging"),
+    ]);
+    let site = FakeSite::default();
+    site.lookup_failed.borrow_mut().insert("aw-1111aaaa".into());
+    let mut up = Uploader::new();
+    let start = Instant::now();
+    up.pass(&mut queue, &site, Site::Staging, &key(KEY), start);
+    // The other award in the batch was recorded as usual; this one waits.
+    assert_eq!(ids(&queue), ["aw-1111aaaa"]);
+    assert_eq!(site.stored_ids(), ["aw-2222aaaa"]);
+    let named = |up: &Uploader| match up.status() {
+        SyncStatus::Refused { records, .. } => records,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let records = named(&up);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].id, "aw-1111aaaa");
+    assert_eq!(records[0].code, "item-lookup-failed");
+
+    // Not resent at once; after its back-off it goes again, and isn't named again.
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(site.requests(), 1);
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0,
+    );
+    assert_eq!(site.requests(), 2);
+    assert_eq!(named(&up).len(), 1);
+
+    // Once the window has shown and cleared it, another failed try doesn't bring it back.
+    up.clear_refused(&["aw-1111aaaa".to_string()]);
+    assert_eq!(up.status(), SyncStatus::Idle { other_site: 0 });
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0 * 3,
+    );
+    assert_eq!(site.requests(), 3);
+    assert_eq!(up.status(), SyncStatus::Idle { other_site: 0 });
+    assert_eq!(ids(&queue), ["aw-1111aaaa"]);
+
+    // A key or site change resets the back-off: it is sent at once.
+    up.changed();
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0 * 3,
+    );
+    assert_eq!(site.requests(), 4);
+
+    // Once the site can check it, it is recorded and leaves the queue.
+    site.lookup_failed.borrow_mut().clear();
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0 * 10,
+    );
+    assert!(ids(&queue).is_empty());
+    assert!(site.stored_ids().contains(&"aw-1111aaaa".to_string()));
+}
+
+#[test]
+fn an_award_refused_another_way_after_a_failed_check_is_shown_as_usual() {
+    let (mut queue, _) = queue_with(&[award("aw-1111aaaa", "staging")]);
+    let mut site = FakeSite::default();
+    site.lookup_failed.borrow_mut().insert("aw-1111aaaa".into());
+    let mut up = Uploader::new();
+    let start = Instant::now();
+    up.pass(&mut queue, &site, Site::Staging, &key(KEY), start);
+    up.clear_refused(&["aw-1111aaaa".to_string()]);
+    site.lookup_failed.borrow_mut().clear();
+    site.reject
+        .insert("aw-1111aaaa".into(), "item-not-forever".into());
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0,
+    );
+    assert!(ids(&queue).is_empty());
+    match up.status() {
+        SyncStatus::Refused { records, .. } => {
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].code, "item-not-forever");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }

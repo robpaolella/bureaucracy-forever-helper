@@ -14,7 +14,7 @@
 //! status counts it.
 
 use crate::key::{HelperKey, Site, SiteClient, UploadReply};
-use crate::queue::{Ack, Queue, QueueError};
+use crate::queue::{Ack, Queue, QueueError, LOOKUP_FAILED};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -144,6 +144,9 @@ pub struct Uploader {
     refused: Vec<Refused>,
     /// Records too big to send, by id; they stay in the list.
     too_large: HashSet<String>,
+    /// Awards already named in the refused list as `item-lookup-failed`, by id, so a retry
+    /// that fails again doesn't add them back.
+    lookup_told: HashSet<String>,
     /// Operations the site answered `pending`, by id: failures in a row and when to retry.
     pending: HashMap<String, (u32, Instant)>,
     /// No request before this.
@@ -332,6 +335,13 @@ impl Uploader {
             let ack = Ack::from_result(status, result["code"].as_str())
                 .filter(|_| result["id"].as_str() == Some(id));
             let Some(ack) = ack else {
+                if status == "rejected"
+                    && result["code"].as_str() == Some(LOOKUP_FAILED)
+                    && result["id"].as_str() == Some(id)
+                    && self.lookup_told.insert(id.to_string())
+                {
+                    self.refuse(op, LOOKUP_FAILED);
+                }
                 let tries = self.pending.get(id).map_or(0, |(n, _)| n + 1);
                 self.pending
                     .insert(id.to_string(), (tries, now + doubled(PENDING, tries)));
@@ -343,6 +353,7 @@ impl Uploader {
                 return Some(self.halt(damaged(e)));
             }
             self.pending.remove(id);
+            self.lookup_told.remove(id);
             if let Ack::Rejected { code } = ack {
                 self.refuse(op, &code);
             }

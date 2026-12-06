@@ -23,6 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The file's name in the helper's app data folder.
 pub const FILE_NAME: &str = "waiting.json";
 
+/// The refusal that means "try again later": the site couldn't reach Wowhead yet.
+pub const LOOKUP_FAILED: &str = "item-lookup-failed";
+
 const FORMAT_VERSION: i64 = 1;
 /// How many of the latest acknowledgements are remembered.
 const RECENT: usize = 1000;
@@ -39,15 +42,19 @@ pub enum Ack {
 
 impl Ack {
     /// Reads one result's `status` and `code`. Anything else (`pending`, an unknown word,
-    /// `rejected` without a code) is not an acknowledgement.
+    /// `rejected` without a code, `rejected` for `item-lookup-failed`, which means the site
+    /// couldn't check the item yet and the operation should be sent again) is not an
+    /// acknowledgement.
     pub fn from_result(status: &str, code: Option<&str>) -> Option<Ack> {
         match (status, code) {
             ("recorded", _) => Some(Ack::Recorded),
             ("replayed", _) => Some(Ack::Replayed),
             ("voided", _) => Some(Ack::Voided),
-            ("rejected", Some(code)) if !code.is_empty() => Some(Ack::Rejected {
-                code: code.to_string(),
-            }),
+            ("rejected", Some(code)) if !code.is_empty() && code != LOOKUP_FAILED => {
+                Some(Ack::Rejected {
+                    code: code.to_string(),
+                })
+            }
             _ => None,
         }
     }
