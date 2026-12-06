@@ -994,3 +994,27 @@ fn an_award_refused_another_way_after_a_failed_check_is_shown_as_usual() {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn two_different_awards_sharing_an_id_are_each_named_once() {
+    let first = award("aw-1111aaaa", "staging");
+    let mut second = award("aw-1111aaaa", "staging");
+    second["item"] = json!(1);
+    let (mut queue, _) = queue_with(&[first, second]);
+    let site = FakeSite::default();
+    site.lookup_failed.borrow_mut().insert("aw-1111aaaa".into());
+    let mut up = Uploader::new();
+    let start = Instant::now();
+    up.pass(&mut queue, &site, Site::Staging, &key(KEY), start);
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0,
+    );
+    match up.status() {
+        SyncStatus::Refused { records, .. } => assert_eq!(records.len(), 2),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}

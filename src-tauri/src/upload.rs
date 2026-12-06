@@ -144,8 +144,9 @@ pub struct Uploader {
     refused: Vec<Refused>,
     /// Records too big to send, by id; they stay in the list.
     too_large: HashSet<String>,
-    /// Awards already named in the refused list as `item-lookup-failed`, by id, so a retry
-    /// that fails again doesn't add them back.
+    /// Awards already named in the refused list as `item-lookup-failed`, by the whole
+    /// operation (the queue allows two different ones to share an id), so a retry that
+    /// fails again doesn't add them back.
     lookup_told: HashSet<String>,
     /// Operations the site answered `pending`, by id: failures in a row and when to retry.
     pending: HashMap<String, (u32, Instant)>,
@@ -338,7 +339,7 @@ impl Uploader {
                 if status == "rejected"
                     && result["code"].as_str() == Some(LOOKUP_FAILED)
                     && result["id"].as_str() == Some(id)
-                    && self.lookup_told.insert(id.to_string())
+                    && self.lookup_told.insert(op.to_string())
                 {
                     self.refuse(op, LOOKUP_FAILED);
                 }
@@ -353,7 +354,7 @@ impl Uploader {
                 return Some(self.halt(damaged(e)));
             }
             self.pending.remove(id);
-            self.lookup_told.remove(id);
+            self.lookup_told.remove(&op.to_string());
             if let Ack::Rejected { code } = ack {
                 self.refuse(op, &code);
             }
