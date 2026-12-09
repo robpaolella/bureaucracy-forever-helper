@@ -194,6 +194,49 @@ fn a_boss_row_without_encounter_is_accepted() {
 }
 
 #[test]
+fn a_snapshot_with_roster_and_standby_is_written_and_read_back() {
+    let mut s = worked_example();
+    s["roster"] = json!([
+        { "user": "u_ana", "char": "Ana Vale", "role": "tank" },
+        { "user": "u_bo", "char": "Bo Marsh", "role": "healer" },
+        { "user": "u_cy", "char": "Cy Orchard", "role": "dps" }
+    ]);
+    s["standby"] = json!([{ "user": "u_dee", "char": "Dee Holt", "role": "dps" }]);
+    let text = String::from_utf8(render_one(s).unwrap()).unwrap();
+    assert!(text.contains("roster={{char=\"Ana Vale\",role=\"tank\",user=\"u_ana\"}"));
+    assert!(text.contains("standby={{char=\"Dee Holt\",role=\"dps\",user=\"u_dee\"}}"));
+}
+
+#[test]
+fn empty_roster_and_standby_are_written_as_empty_tables() {
+    let mut s = worked_example();
+    s["roster"] = json!([]);
+    s["standby"] = json!([]);
+    let text = String::from_utf8(render_one(s).unwrap()).unwrap();
+    assert!(text.contains("roster={}"));
+    assert!(text.contains("standby={}"));
+}
+
+#[test]
+fn a_snapshot_without_the_lists_is_written_as_before() {
+    let text = String::from_utf8(render_one(worked_example()).unwrap()).unwrap();
+    assert!(!text.contains("roster"));
+    assert!(!text.contains("standby"));
+}
+
+#[test]
+fn an_unknown_key_beside_the_lists_is_refused_and_the_old_file_kept() {
+    let dir = scratch_dir();
+    let target = dir.join("Inbox.lua");
+    fs::write(&target, "old").unwrap();
+    let mut s = worked_example();
+    s["roster"] = json!([{ "user": "u_ana", "char": "Ana Vale", "role": "tank", "rank": 1 }]);
+    let err = write_inbox(&target, &[raid(s)], 1).unwrap_err();
+    assert!(matches!(err, InboxError::BadData { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "old");
+}
+
+#[test]
 fn unknown_keys_are_refused() {
     let mut s = worked_example();
     s["note"] = json!("x");
