@@ -778,14 +778,18 @@ fn the_site_client_asks_for_each_document_with_the_key_and_reads_big_ones() {
     let big = json!({ "filler": "x".repeat(300_000) }).to_string();
     let (address, heads) = site(vec![
         (
-            "/api/helper/raids/cm9x%2F1/snapshot",
+            "/api/helper/raids/cm9x%2F1/snapshot?include=roster",
             "200 OK",
             snapshot("cm9x/1", "Molten Core", "Ana").to_string(),
         ),
         ("/api/helper/raids/cm9x%2F1/catchup", "200 OK", big),
-        ("/api/helper/raids/r2/snapshot", "200 OK", "[1]".into()),
         (
-            "/api/helper/raids/r3/snapshot",
+            "/api/helper/raids/r2/snapshot?include=roster",
+            "200 OK",
+            "[1]".into(),
+        ),
+        (
+            "/api/helper/raids/r3/snapshot?include=roster",
             "429 Too Many Requests",
             "{}".into(),
         ),
@@ -798,6 +802,9 @@ fn the_site_client_asks_for_each_document_with_the_key_and_reads_big_ones() {
     let got = client.fetch(Site::Production, &key, "cm9x/1", Part::Catchup);
     assert_eq!(got.unwrap()["filler"].as_str().unwrap().len(), 300_000);
     assert!(heads.lock().unwrap()[0].contains(&format!("Bearer {KEY}")));
+    // Only the snapshot asks for the lists.
+    assert!(heads.lock().unwrap()[0].contains("snapshot?include=roster HTTP"));
+    assert!(heads.lock().unwrap()[1].contains("catchup HTTP"));
 
     // Not an object, a limit and a missing raid are failures, never data.
     let failure = client

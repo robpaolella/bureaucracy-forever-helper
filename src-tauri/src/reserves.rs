@@ -62,7 +62,8 @@ impl ReservesSource for SiteClient {
         part: Part,
     ) -> Result<Value, RaidsFailure> {
         let part = match part {
-            Part::Snapshot => "snapshot",
+            // Asks for the roster and stand-by lists too; a site that predates them ignores it.
+            Part::Snapshot => "snapshot?include=roster",
             Part::Catchup => "catchup",
         };
         self.raid_document(site, key, raid_id, part)
