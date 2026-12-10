@@ -110,6 +110,33 @@ fn bad_data(result: Result<Vec<u8>, InboxError>) -> String {
 }
 
 #[test]
+fn bosses_with_empty_item_lists_are_written() {
+    let mut snapshot = worked_example();
+    for boss in snapshot["bosses"].as_array_mut().unwrap() {
+        boss["items"] = json!([]);
+    }
+
+    let out = render_one(snapshot).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let bosses = [
+        ("lb_lucifron", "Lucifron"),
+        ("lb_magmadar", "Magmadar"),
+        ("lb_trash", "Trash"),
+    ];
+    for (id, name) in bosses {
+        assert!(
+            text.contains(&format!("id=\"{id}\"")),
+            "missing boss id {id}: {text}"
+        );
+        assert!(
+            text.contains(&format!("name=\"{name}\"")),
+            "missing boss name {name}: {text}"
+        );
+    }
+    assert_eq!(text.matches("items={}").count(), bosses.len(), "{text}");
+}
+
+#[test]
 fn strings_are_written_inertly_and_read_back() {
     let mut snapshot = worked_example();
     snapshot["bosses"][0]["items"] = json!([]);
