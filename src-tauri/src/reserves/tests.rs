@@ -711,6 +711,39 @@ fn the_last_snapshots_raids_and_bosses_are_known_until_a_restart() {
 }
 
 #[test]
+fn a_raid_with_only_empty_item_lists_keeps_every_boss_known() {
+    let mut snap = snapshot("r1", "Molten Core", "Ana");
+    snap["env"] = json!("staging");
+    snap["bosses"] = json!([
+        { "id": "lb_lucifron", "name": "Lucifron", "trash": false, "items": [] },
+        { "id": "lb_magmadar", "name": "Magmadar", "trash": false, "items": [] },
+        { "id": "lb_trash", "name": "Trash", "trash": true, "items": [] }
+    ]);
+    let source = FakeSource::default();
+    source.set("r1", Part::Snapshot, Ok(snap));
+    source.set("r1", Part::Catchup, Ok(catchup("r1")));
+    let rig = Rig::with_source(
+        view_of(RaidsState::Fresh, vec![raid("r1", "Molten Core")]),
+        quick(),
+        true,
+        true,
+        source,
+    );
+
+    rig.wait_for("a write", |v| v.changes == 1);
+    let known = rig.reserves.known_raids().unwrap();
+    assert_eq!(known.len(), 1);
+    assert_eq!(
+        known[0].raid.bosses,
+        ["lb_lucifron", "lb_magmadar", "lb_trash"]
+    );
+    assert_eq!(known[0].boss_names["lb_lucifron"], "Lucifron");
+    assert_eq!(known[0].boss_names["lb_magmadar"], "Magmadar");
+    assert_eq!(known[0].boss_names["lb_trash"], "Trash");
+    assert!(rig.reserves.view().problem.is_none());
+}
+
+#[test]
 fn a_snapshot_without_an_environment_or_bosses_gives_no_known_raid() {
     let data = [RaidData {
         snapshot: snapshot("r1", "Molten Core", "Ana"),
