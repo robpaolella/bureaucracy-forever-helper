@@ -1057,3 +1057,23 @@ fn an_acknowledged_award_does_not_clear_the_wait_of_another_sharing_its_id() {
     );
     assert_eq!(site.requests(), 2);
 }
+
+#[test]
+fn a_void_the_uploader_sent_is_recorded_unless_refused_or_pending() {
+    let (mut queue, _) = queue_with(&[
+        json!({ "type": "void", "id": "vd-1111aaaa", "formatVersion": 1,
+            "raid": "cm9xr2k4a0001", "env": "staging", "key": "aw-1111aaaa", "at": 1 }),
+        json!({ "type": "void", "id": "vd-2222aaaa", "formatVersion": 1,
+            "raid": "cm9xr2k4a0001", "env": "staging", "key": "aw-2222aaaa", "at": 1 }),
+        json!({ "type": "void", "id": "vd-3333aaaa", "formatVersion": 1,
+            "raid": "cm9xr2k4a0001", "env": "staging", "key": "aw-3333aaaa", "at": 1 }),
+    ]);
+    let mut site = FakeSite::default();
+    site.reject
+        .insert("vd-2222aaaa".into(), "unknown-award".into());
+    site.pending.borrow_mut().insert("vd-3333aaaa".into());
+    Uploader::new().pass(&mut queue, &site, Site::Staging, &key(KEY), Instant::now());
+    assert!(queue.voided_here("aw-1111aaaa"));
+    assert!(!queue.voided_here("aw-2222aaaa"));
+    assert!(!queue.voided_here("aw-3333aaaa"));
+}
