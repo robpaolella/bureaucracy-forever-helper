@@ -1231,3 +1231,36 @@ fn a_new_lock_time_starts_the_write_after_it_again() {
     rig.wait_for("the moved lock", |v| v.changes == 2);
     assert!(file_text(&rig).contains("reservesLockAt=2000"));
 }
+
+#[test]
+fn a_reserve_change_before_the_lock_writes_as_today_then_the_lock_writes_once_silently() {
+    let source = FakeSource::default();
+    serve_locked(&source, locked(500, "Ana"));
+    let rig = Rig::build_with_game(
+        one_raid(),
+        quick(),
+        true,
+        true,
+        source,
+        None,
+        GameStatus::Running { started: 10 },
+    );
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.now.store(1_500, Ordering::SeqCst);
+    rig.source.serve_again(locked(600, "Bo"));
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(rig.reserves.view().changes, 2);
+    // The officer reloads; then the lock passes with no other change.
+    rig.reserves.game_saved(1_600);
+    assert!(in_game_now(&rig.reserves.view()));
+    rig.now.store(2_000, Ordering::SeqCst);
+    rig.source.serve_again(locked(1_500, "Bo"));
+    rig.wait_for("the write after the lock", |_| {
+        file_text(&rig).contains("generated=1500")
+    });
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 2, "{view:?}");
+    rig.source.serve_again(locked(1_800, "Bo"));
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=1500"));
+}
