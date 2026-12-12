@@ -656,7 +656,7 @@ describe("the sync states", () => {
   const refused = (n: number): SyncStatus => ({
     kind: "refused",
     otherSite: 0,
-    records: Array.from({ length: n }, (_, i) => ({ id: `r${i}`, item: 19019, character: "Thessaly Ward", code: "x" })),
+    records: Array.from({ length: n }, (_, i) => ({ seq: i, id: `r${i}`, item: 19019, character: "Thessaly Ward", code: "x" })),
   });
 
   async function connected() {
@@ -719,7 +719,7 @@ describe("the sync states", () => {
   const coded = (...codes: string[]): SyncStatus => ({
     kind: "refused",
     otherSite: 0,
-    records: codes.map((code, i) => ({ id: `c${i}`, item: 19019, character: "Thessaly Ward", code })),
+    records: codes.map((code, i) => ({ seq: i, id: `c${i}`, item: 19019, character: "Thessaly Ward", code })),
   });
 
   it("refused as not a WoW Forever item: says so in the row, the Activity line and the notice", async () => {
@@ -764,7 +764,7 @@ describe("the sync states", () => {
 
   it("refused: two different awards sharing an id are each told once", async () => {
     const { store, push, notify } = await connected();
-    const record = (item: number) => ({ id: "same", item, character: "Thessaly Ward", code: "item-lookup-failed" });
+    const record = (item: number) => ({ seq: item, id: "same", item, character: "Thessaly Ward", code: "item-lookup-failed" });
     push({ kind: "refused", otherSite: 0, records: [record(19019)] });
     push({ kind: "refused", otherSite: 0, records: [record(19019), record(19020)] });
     push({ kind: "refused", otherSite: 0, records: [record(19019), record(19020)] });
@@ -877,7 +877,7 @@ describe("the sync states", () => {
       push(refused(2));
       awards(root).querySelector("button")!.click();
       expect(clearRefused).toHaveBeenCalledTimes(1);
-      expect(clearRefused).toHaveBeenCalledWith(["r0", "r1"]);
+      expect(clearRefused).toHaveBeenCalledWith([0, 1]);
       push({ kind: "idle", otherSite: 0 });
       expect(awards(root).querySelector(".pill")?.textContent).not.toContain("refused");
       expect(store.get().activity.filter((a) => a.kind === "Refused")).toHaveLength(2);
@@ -891,14 +891,14 @@ describe("the sync states", () => {
       expect(clearRefused).not.toHaveBeenCalled();
       visibility("visible");
       visibility("hidden");
-      expect(clearRefused).toHaveBeenCalledWith(["r0"]);
+      expect(clearRefused).toHaveBeenCalledWith([0]);
     });
 
     it("closing the window after it displayed a refusal clears it, once", async () => {
       const { push, clearRefused } = await shownWindow();
       push(refused(1));
       visibility("hidden");
-      expect(clearRefused).toHaveBeenCalledWith(["r0"]);
+      expect(clearRefused).toHaveBeenCalledWith([0]);
       push({ kind: "idle", otherSite: 0 });
       visibility("visible");
       visibility("hidden");
@@ -913,7 +913,7 @@ describe("the sync states", () => {
       await Promise.resolve();
       visibility("hidden");
       expect(clearRefused).toHaveBeenCalledTimes(2);
-      expect(clearRefused).toHaveBeenLastCalledWith(["r0"]);
+      expect(clearRefused).toHaveBeenLastCalledWith([0]);
     });
 
     it("a refusal that arrives while the window is hidden is cleared only after it was shown", async () => {
@@ -924,7 +924,22 @@ describe("the sync states", () => {
       visibility("visible");
       expect(awards(root).querySelector(".pill")?.textContent).toBe("1 refused");
       visibility("hidden");
-      expect(clearRefused).toHaveBeenCalledWith(["r0"]);
+      expect(clearRefused).toHaveBeenCalledWith([0]);
+    });
+
+    it("two refusals sharing an id: closing clears only the one the window showed", async () => {
+      const { push, clearRefused } = await shownWindow();
+      const record = (seq: number) => ({ seq, id: "same", item: 19019, character: "Thessaly Ward", code: "x" });
+      push({ kind: "refused", otherSite: 0, records: [record(1)] });
+      visibility("hidden");
+      push({ kind: "refused", otherSite: 0, records: [record(1), record(2)] });
+      expect(clearRefused).toHaveBeenCalledTimes(1);
+      expect(clearRefused).toHaveBeenCalledWith([1]);
+      // The helper dropped the first; the window shows the second, then closes.
+      push({ kind: "refused", otherSite: 0, records: [record(2)] });
+      visibility("visible");
+      visibility("hidden");
+      expect(clearRefused).toHaveBeenLastCalledWith([2]);
     });
 
     it("a refusal after the clearing shows again with its own notice", async () => {
@@ -933,10 +948,10 @@ describe("the sync states", () => {
       visibility("hidden");
       push({ kind: "idle", otherSite: 0 });
       visibility("visible");
-      push({ kind: "refused", otherSite: 0, records: [{ id: "r9", item: null, character: null, code: "x" }] });
+      push({ kind: "refused", otherSite: 0, records: [{ seq: 9, id: "r9", item: null, character: null, code: "x" }] });
       expect(notify).toHaveBeenCalledTimes(2);
       visibility("hidden");
-      expect(clearRefused).toHaveBeenLastCalledWith(["r9"]);
+      expect(clearRefused).toHaveBeenLastCalledWith([9]);
     });
   });
 

@@ -28,7 +28,7 @@ struct Control {
     generation: u64,
     stopped: bool,
     /// Refused records the window has shown, waiting for the thread to clear them.
-    shown: Vec<String>,
+    shown: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -47,7 +47,7 @@ impl Shared {
         control.stopped || control.generation != generation
     }
 
-    fn take_shown(&self) -> Vec<String> {
+    fn take_shown(&self) -> Vec<u64> {
         std::mem::take(&mut self.control().shown)
     }
 
@@ -116,9 +116,9 @@ impl Runner {
         self.shared.wake.notify_all();
     }
 
-    /// The window has shown these refused records (by id): they stop counting. Records
+    /// The window has shown these refused records (by `seq`): they stop counting. Records
     /// refused since stay.
-    pub fn clear_refused(&self, shown: Vec<String>) {
+    pub fn clear_refused(&self, shown: Vec<u64>) {
         self.shared.control().shown.extend(shown);
         self.shared.wake.notify_all();
     }
