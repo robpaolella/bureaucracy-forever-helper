@@ -287,6 +287,28 @@ fn a_snapshot_without_officers_and_classes_is_written_as_before() {
 }
 
 #[test]
+fn a_snapshot_with_the_reserve_lock_time_is_written_and_read_back() {
+    let mut s = worked_example();
+    s["reservesLockAt"] = json!(1_791_992_800);
+    let text = String::from_utf8(render_one(s).unwrap()).unwrap();
+    assert!(text.contains("reservesLockAt=1791992800"));
+    let text = String::from_utf8(render_one(worked_example()).unwrap()).unwrap();
+    assert!(!text.contains("reservesLockAt"));
+}
+
+#[test]
+fn the_generated_times_on_disk_are_read_by_raid() {
+    let dir = scratch_dir();
+    let target = dir.join("Inbox.lua");
+    assert!(generated_on_disk(&target).is_empty());
+    write_inbox(&target, &[raid(worked_example())], 1).unwrap();
+    let found = generated_on_disk(&target);
+    assert_eq!(found.get("cm9xr2k4a0001"), Some(&1_791_990_000));
+    fs::write(&target, "not an inbox").unwrap();
+    assert!(generated_on_disk(&target).is_empty());
+}
+
+#[test]
 fn unknown_keys_are_refused() {
     let mut s = worked_example();
     s["note"] = json!("x");

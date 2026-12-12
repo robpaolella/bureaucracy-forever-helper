@@ -114,6 +114,11 @@ impl FakeSource {
         self.set(id, Part::Catchup, Ok(catchup(id)));
     }
 
+    /// Serves this snapshot of `r1` from now on, with its usual catch-up.
+    fn serve_again(&self, snapshot: Value) {
+        self.set("r1", Part::Snapshot, Ok(snapshot));
+    }
+
     fn calls(&self) -> Vec<(String, Part)> {
         let calls = self.calls.lock().unwrap();
         calls
@@ -1048,4 +1053,181 @@ fn a_game_that_started_after_the_write_is_already_loaded() {
     );
     rig.wait_for("a write", |v| v.changes == 1);
     assert!(in_game_now(&rig.reserves.view()));
+}
+
+// The write after the reserves lock (ADDON-SPEC 7.3).
+
+const LOCK: i64 = 1_000;
+
+/// A snapshot of `r1` built at `generated`, whose raid locks at `LOCK`.
+fn locked(generated: i64, reserve: &str) -> Value {
+    let mut s = snapshot("r1", "Molten Core", reserve);
+    s["generated"] = json!(generated);
+    s["startsAt"] = json!(LOCK + 7_200);
+    s["reservesLockAt"] = json!(LOCK);
+    s
+}
+
+fn serve_locked(source: &FakeSource, snapshot: Value) {
+    source.set("r1", Part::Snapshot, Ok(snapshot));
+    source.set("r1", Part::Catchup, Ok(catchup("r1")));
+}
+
+fn locked_rig(generated: i64) -> Rig {
+    let source = FakeSource::default();
+    serve_locked(&source, locked(generated, "Ana"));
+    Rig::with_source(one_raid(), quick(), true, true, source)
+}
+
+fn file_text(rig: &Rig) -> String {
+    String::from_utf8(rig.file().unwrap()).unwrap()
+}
+
+#[test]
+fn the_lock_passing_writes_a_fresh_inbox_once_and_asks_nothing() {
+    let rig = locked_rig(500);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    assert!(file_text(&rig).contains("reservesLockAt=1000"));
+    // Before the lock a newer time alone writes nothing.
+    rig.source.serve_again(locked(600, "Ana"));
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=500"));
+
+    rig.now.store(2_000, Ordering::SeqCst);
+    rig.source.serve_again(locked(1_500, "Ana"));
+    rig.wait_for("the write after the lock", |_| {
+        file_text(&rig).contains("generated=1500")
+    });
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view), "{view:?}");
+    assert_eq!(view.changes, 1, "no notice for it");
+
+    // Later fetches with only newer times don't write again.
+    rig.source.serve_again(locked(1_900, "Ana"));
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=1500"));
+    assert_eq!(rig.reserves.view().changes, 1);
+}
+
+#[test]
+fn a_snapshot_still_built_before_the_lock_is_not_the_write_after_it() {
+    let rig = locked_rig(500);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.now.store(2_000, Ordering::SeqCst);
+    // The helper's clock may be past the lock; the snapshot's own time decides.
+    rig.source.serve_again(locked(999, "Ana"));
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=500"));
+}
+
+#[test]
+fn a_first_write_already_after_the_lock_needs_no_second_one() {
+    let rig = locked_rig(1_200);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.now.store(2_000, Ordering::SeqCst);
+    rig.source.serve_again(locked(1_300, "Ana"));
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=1200"));
+}
+
+#[test]
+fn a_change_with_the_lock_write_asks_as_before() {
+    let rig = locked_rig(500);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.source.serve_again(locked(1_500, "Bo"));
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(rig.reserves.view().changes, 2);
+}
+
+#[test]
+fn the_write_after_the_lock_leaves_a_reload_already_asked_for() {
+    let rig = locked_rig(500);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.source.serve_again(locked(600, "Bo"));
+    rig.wait_for("a reload prompt", reload_now);
+    let asked = rig.reserves.view();
+    rig.source.serve_again(locked(1_500, "Bo"));
+    rig.wait_for("the write after the lock", |_| {
+        file_text(&rig).contains("generated=1500")
+    });
+    assert_eq!(rig.reserves.view(), asked);
+}
+
+#[test]
+fn a_raid_without_a_usable_lock_gets_no_write_after_it() {
+    for tweak in [
+        |s: &mut Value| {
+            s.as_object_mut().unwrap().remove("reservesLockAt");
+        },
+        |s: &mut Value| s["reservesLockAt"] = json!("soon"),
+        |s: &mut Value| s["reservesLockAt"] = json!(9_999_999),
+        |s: &mut Value| {
+            s.as_object_mut().unwrap().remove("startsAt");
+        },
+    ] {
+        let source = FakeSource::default();
+        let mut first = locked(500, "Ana");
+        tweak(&mut first);
+        serve_locked(&source, first);
+        let rig = Rig::with_source(one_raid(), quick(), true, true, source);
+        rig.wait_for("the first write", |v| v.changes == 1);
+        let mut later = locked(1_500, "Ana");
+        tweak(&mut later);
+        rig.source.serve_again(later);
+        rig.settle();
+        assert!(file_text(&rig).contains("generated=500"));
+    }
+}
+
+fn old_file(generated: i64) -> Vec<u8> {
+    inbox::render_inbox(
+        &[RaidData {
+            snapshot: locked(generated, "Ana"),
+            catchup: Some(catchup("r1")),
+        }],
+        5,
+    )
+    .unwrap()
+}
+
+#[test]
+fn after_a_restart_a_file_built_before_the_lock_gets_the_write_once() {
+    let source = FakeSource::default();
+    serve_locked(&source, locked(1_500, "Ana"));
+    let rig = Rig::with_old_file(one_raid(), source, &old_file(500));
+    rig.wait_for("the write after the lock", |_| {
+        file_text(&rig).contains("generated=1500")
+    });
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 0, "{view:?}");
+    let written = rig.file().unwrap();
+    rig.source.serve_again(locked(1_900, "Ana"));
+    rig.settle();
+    assert_eq!(rig.file().unwrap(), written);
+}
+
+#[test]
+fn after_a_restart_a_file_built_after_the_lock_is_left_alone() {
+    let source = FakeSource::default();
+    serve_locked(&source, locked(1_500, "Ana"));
+    let old = old_file(1_200);
+    let rig = Rig::with_old_file(one_raid(), source, &old);
+    rig.wait_for("in the game", in_game_now);
+    rig.settle();
+    assert_eq!(rig.file().unwrap(), old);
+}
+
+#[test]
+fn a_new_lock_time_starts_the_write_after_it_again() {
+    let rig = locked_rig(1_500);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    // The raid's start moved, and with it the lock.
+    let mut moved = locked(2_500, "Ana");
+    moved["reservesLockAt"] = json!(2_000);
+    moved["startsAt"] = json!(9_000);
+    // That change is a change to the file (the lock time), so it asks as today; the next
+    // fetch built after the new lock is then already written.
+    rig.source.serve_again(moved.clone());
+    rig.wait_for("the moved lock", |v| v.changes == 2);
+    assert!(file_text(&rig).contains("reservesLockAt=2000"));
 }

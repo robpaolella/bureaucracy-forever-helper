@@ -7,6 +7,7 @@
 //! grammar of ADDON-SPEC 8.2 (never a Lua interpreter) and checks it matches.
 
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -54,6 +55,7 @@ const KEYS: &[&str] = &[
     "raids",
     "reason",
     "reserves",
+    "reservesLockAt",
     "role",
     "roll",
     "roster",
@@ -231,6 +233,39 @@ pub fn compare_on_disk(target: &Path, raids: &[RaidData]) -> OnDisk {
         true => OnDisk::Same,
         false => OnDisk::Different,
     }
+}
+
+/// Each raid's snapshot `generated` time in the file at `target`, by raid id. A raid whose
+/// snapshot has no whole-number time is left out, as is everything if the file can't be read.
+pub fn generated_on_disk(target: &Path) -> HashMap<String, i64> {
+    fn field<'a>(parts: &'a [(Option<Key>, Lua)], name: &str) -> Option<&'a Lua> {
+        parts
+            .iter()
+            .find(|(key, _)| matches!(key, Some(Key::Name(n)) if *n == name))
+            .map(|(_, value)| value)
+    }
+    let mut found = HashMap::new();
+    let Ok(Lua::Table(top)) = fs::read(target)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| parse_inbox(&bytes))
+    else {
+        return found;
+    };
+    let Some(Lua::Table(raids)) = field(&top, "raids") else {
+        return found;
+    };
+    for (_, raid) in raids {
+        let Lua::Table(parts) = raid else { continue };
+        let Some(Lua::Table(snapshot)) = field(parts, "snapshot") else {
+            continue;
+        };
+        if let (Some(Lua::Str(id)), Some(Lua::Int(generated))) =
+            (field(snapshot, "raid"), field(snapshot, "generated"))
+        {
+            found.insert(id.clone(), *generated);
+        }
+    }
+    found
 }
 
 /// The inbox without its `written` time and each raid's `generated` times.
