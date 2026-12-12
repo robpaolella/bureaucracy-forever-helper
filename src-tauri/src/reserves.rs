@@ -18,6 +18,10 @@
 //! running at the write or can't be told: a game that is closed reads the file when it
 //! starts. The prompt stays until the game saves its variables after the write, which it
 //! does at `/reload`, or until a game process is seen that started after the write.
+//!
+//! Once a raid's `reservesLockAt` has passed, the first snapshot built at or after it is
+//! written even if nothing else changed (ADDON-SPEC 7.3), once per raid and lock time; that
+//! write asks for no reload and leaves one already asked for as it is.
 
 use crate::chatlog::{Env, KnownRaid, NamedRaid};
 use crate::commands::Engine;
@@ -27,6 +31,7 @@ use crate::key::{HelperKey, SecretStore, Site, SiteClient, SiteError};
 use crate::raids::{Raid, RaidsFailure, RaidsState, RaidsView};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -349,7 +354,36 @@ struct Entry {
 enum Write {
     First,
     Changed(Vec<String>),
+    /// Nothing changed but a snapshot built after its raid's reserves lock (ADDON-SPEC 7.3).
+    AfterLock,
 }
+
+/// A raid's reserves lock as its snapshot states it, and when that snapshot was built.
+struct Lock {
+    raid: String,
+    at: i64,
+    generated: i64,
+}
+
+impl Lock {
+    /// `None` when the snapshot gives no usable lock: `reservesLockAt`, `startsAt` or
+    /// `generated` missing or not whole seconds, or the lock later than the start.
+    fn of(snapshot: &Value) -> Option<Lock> {
+        let at = snapshot["reservesLockAt"].as_i64()?;
+        if at > snapshot["startsAt"].as_i64()? {
+            return None;
+        }
+        Some(Lock {
+            raid: snapshot["raid"].as_str()?.to_string(),
+            at,
+            generated: snapshot["generated"].as_i64()?,
+        })
+    }
+}
+
+/// The raids written with a snapshot built at or after their lock, by raid id and the lock
+/// time it was judged against.
+type AfterLock = HashMap<String, i64>;
 
 fn run<S, R, V, T, N, G>(
     shared: &Shared,
@@ -374,6 +408,7 @@ fn run<S, R, V, T, N, G>(
     } = inputs;
     // What was last written, and where: a new game folder starts from its own file.
     let mut last: Option<(PathBuf, Vec<Entry>)> = None;
+    let mut after_lock = AfterLock::new();
     let mut seen = 0;
     loop {
         let generation = {
@@ -386,6 +421,7 @@ fn run<S, R, V, T, N, G>(
         if generation != seen {
             // A new key or site: what was written belongs to the old one.
             (last, seen) = (None, generation);
+            after_lock.clear();
         }
         // The change is only kept if no restart came meanwhile.
         let publish = |change: &dyn Fn(&mut Inner)| {
@@ -423,6 +459,7 @@ fn run<S, R, V, T, N, G>(
                                 let entries = entries_of(&list.raids, &data);
                                 if last.as_ref().is_some_and(|(was, _)| *was != path) {
                                     last = None;
+                                    after_lock.clear();
                                 }
                                 let wanted = || !shared.outdated(generation);
                                 let mut before = last.take().map(|(_, entries)| entries);
@@ -431,6 +468,7 @@ fn run<S, R, V, T, N, G>(
                                     &data,
                                     entries,
                                     &mut before,
+                                    &mut after_lock,
                                     now(),
                                     &game,
                                     &publish,
@@ -570,11 +608,26 @@ fn settle(
     data: &[RaidData],
     entries: Vec<Entry>,
     last: &mut Option<Vec<Entry>>,
+    after_lock: &mut AfterLock,
     now: i64,
     game: &dyn Fn() -> GameStatus,
     publish: &Publish<'_>,
     wanted: &dyn Fn() -> bool,
 ) {
+    let first_look = last.is_none();
+    let locks: Vec<Lock> = data.iter().filter_map(|d| Lock::of(&d.snapshot)).collect();
+    if first_look {
+        // After a start the file on disk says which raids already hold their post-lock snapshot.
+        let on_disk = inbox::generated_on_disk(path);
+        for lock in &locks {
+            if on_disk.get(&lock.raid).is_some_and(|g| *g >= lock.at) {
+                after_lock.insert(lock.raid.clone(), lock.at);
+            }
+        }
+    }
+    let due = locks
+        .iter()
+        .any(|l| l.generated >= l.at && after_lock.get(&l.raid) != Some(&l.at));
     let action = match last.as_ref() {
         Some(old) if *old == entries => None,
         Some(old) => Some(Write::Changed(changed_names(old, &entries))),
@@ -584,9 +637,9 @@ fn settle(
             OnDisk::Different => Some(Write::Changed(names(&entries))),
         },
     };
+    let action = action.or(due.then_some(Write::AfterLock));
     let Some(action) = action else {
         // Nothing to write. After a start, the file on disk is already right.
-        let first_look = last.is_none();
         *last = Some(entries.clone());
         publish(&|inner| {
             inner.view.problem = None;
@@ -601,6 +654,9 @@ fn settle(
         Err(error) => publish(&|inner| inner.view.problem = Some(error.to_string())),
         Ok(()) => {
             *last = Some(entries.clone());
+            for lock in locks.iter().filter(|l| l.generated >= l.at) {
+                after_lock.insert(lock.raid.clone(), lock.at);
+            }
             // Only a game known to be closed, or one that started after this write and so
             // loaded the file, spares the officer a `/reload`.
             let closed = matches!(action, Write::Changed(_))
@@ -617,12 +673,20 @@ fn settle(
                     inner.view.state = ReservesState::Waiting;
                     return;
                 }
+                if matches!(action, Write::AfterLock) {
+                    // Asks nothing, and leaves a reload already asked for as it is.
+                    if first_look && !matches!(inner.view.state, ReservesState::Reload { .. }) {
+                        inner.view.state = in_game(&entries);
+                    }
+                    return;
+                }
                 inner.view.changes += 1;
                 match &action {
                     Write::First => {
                         inner.view.first = true;
                         inner.view.state = in_game(&entries);
                     }
+                    Write::AfterLock => {}
                     Write::Changed(changed) => {
                         inner.view.first = false;
                         inner.view.state = match closed {
