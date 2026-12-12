@@ -119,10 +119,11 @@ fn loot_council_award_and_replacement() {
     assert!(operation.get("roll").is_none());
 
     let line = chat(&format!("Correction: {LINK} goes to Mung Biss (loot council), not Zoé Brûlé <BF1;R;SA0001;rp-3n7b5x0c;aw-9d2f6h1j;aw-6k1m4v8z;16805;ifron;LOOT_COUNCIL;;Mung Biss>"));
-    assert!(matches!(
-        parse(&line),
-        LineResult::Operation(Operation::Replace(_))
-    ));
+    let LineResult::Operation(Operation::Replace(replacement)) = parse(&line) else {
+        panic!("expected a replacement");
+    };
+    assert_eq!(replacement.award.method, LootMethod::LootCouncil);
+    assert_eq!(replacement.award.char.as_deref(), Some("Mung Biss"));
 }
 
 #[test]
@@ -355,6 +356,10 @@ fn rejects_malformed_lines() {
         ),
         (
             award("SA0001;aw-9d2f6h1j;16805;ifron;HR;91;"),
+            Malformed::Winner,
+        ),
+        (
+            award("SA0001;aw-9d2f6h1j;16805;ifron;LOOT_COUNCIL;;"),
             Malformed::Winner,
         ),
         (
