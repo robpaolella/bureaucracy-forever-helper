@@ -106,6 +106,23 @@ fn spec_undo_line() {
 }
 
 #[test]
+fn loot_council_award_and_replacement() {
+    let line = chat(&format!("{LINK} goes to Mung Biss (loot council) <BF1;A;SA0001;aw-9d2f6h1j;16805;ifron;LOOT_COUNCIL;;Mung Biss>"));
+    let LineResult::Operation(Operation::Award(award)) = parse(&line) else {
+        panic!("expected an award");
+    };
+    assert_eq!(award.method, LootMethod::LootCouncil);
+    assert_eq!(award.roll, None);
+    assert_eq!(award.char.as_deref(), Some("Mung Biss"));
+    let operation = Operation::Award(award.clone()).to_json();
+    assert_eq!(operation["method"], "LOOT_COUNCIL");
+    assert!(operation.get("roll").is_none());
+
+    let line = chat(&format!("Correction: {LINK} goes to Mung Biss (loot council), not Zoé Brûlé <BF1;R;SA0001;rp-3n7b5x0c;aw-9d2f6h1j;aw-6k1m4v8z;16805;ifron;LOOT_COUNCIL;;Mung Biss>"));
+    assert!(matches!(parse(&line), LineResult::Operation(Operation::Replace(_))));
+}
+
+#[test]
 fn spec_replacement_line() {
     let line = chat(&format!(
         "Correction: {LINK} goes to Bo Marsh (SR, roll 77), not Zoé Brûlé <BF1;R;SA0001;rp-3n7b5x0c;aw-9d2f6h1j;aw-6k1m4v8z;16805;ifron;SR;77;Bo Marsh>"
@@ -568,12 +585,13 @@ fn parse_line_now_uses_this_computers_zone() {
 }
 
 /// The log of the 2026-12-05 UBRS raid writes an item as its plain name, with no link code.
-const RAID_1205: [&str; 5] = [
+const RAID_1205: [&str; 6] = [
     "12/5 20:45:43.554  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Waylaid Crate: Artisan Parts → disenchant/bank <BF1;A;S7ZXFX;aw-d4fcc43t;248713;vfytb;DISENCHANT_BANK;;>",
     "12/5 20:59:10.141  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Briarwood Reed → Mung Biss (soft reserve) <BF1;A;S7ZXFX;aw-yva34qrh;12930;oxhe7;SR;;Mung Biss>",
     "12/5 21:11:01.933  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Dragoneye Coif of Nature Resistance → Mat Fraser (open roll, 65) <BF1;A;S7ZXFX;aw-ol002c2s;12953;n4vy8;OPEN_ROLL;65;Mat Fraser>",
     "12/5 21:11:20.477  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Eye of Rend → Stylee Paladin (hard reserve) <BF1;A;S7ZXFX;aw-adp3ttwd;12587;01css;HR;;Stylee Paladin>",
     "12/5 21:18:47.376  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Formula: Enchant 2H Weapon - Superior Impact → disenchant/bank <BF1;A;S7ZXFX;aw-io62lqyo;16247;vfytb;DISENCHANT_BANK;;>",
+    "12/5 21:20:00.000  |Hchannel:RAID|h[Raid Leader]|h Konvett Bureaucrat: Briarwood Reed → Mung Biss (loot council) <BF1;A;S7ZXFX;aw-x1y2z3a4;12930;oxhe7;LOOT_COUNCIL;;Mung Biss>",
 ];
 
 fn raid_1205() -> Vec<KnownRaid> {
@@ -611,6 +629,7 @@ fn the_real_lines_of_the_1205_raid_give_awards_from_konvett_bureaucrat() {
             (12953, LootMethod::OpenRoll, Some(65), Some("Mat Fraser")),
             (12587, LootMethod::Hr, None, Some("Stylee Paladin")),
             (16247, LootMethod::DisenchantBank, None, None),
+            (12930, LootMethod::LootCouncil, None, Some("Mung Biss")),
         ]
     );
 }

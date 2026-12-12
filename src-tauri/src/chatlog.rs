@@ -35,6 +35,7 @@ pub enum LootMethod {
     OffSpec,
     OpenRoll,
     DisenchantBank,
+    LootCouncil,
 }
 
 impl LootMethod {
@@ -46,6 +47,7 @@ impl LootMethod {
             "OFF_SPEC" => Self::OffSpec,
             "OPEN_ROLL" => Self::OpenRoll,
             "DISENCHANT_BANK" => Self::DisenchantBank,
+            "LOOT_COUNCIL" => Self::LootCouncil,
             _ => return None,
         })
     }
@@ -58,6 +60,7 @@ impl LootMethod {
             Self::OffSpec => "OFF_SPEC",
             Self::OpenRoll => "OPEN_ROLL",
             Self::DisenchantBank => "DISENCHANT_BANK",
+            Self::LootCouncil => "LOOT_COUNCIL",
         }
     }
 }
