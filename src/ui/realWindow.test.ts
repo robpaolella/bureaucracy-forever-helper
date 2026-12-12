@@ -762,6 +762,16 @@ describe("the sync states", () => {
     });
   });
 
+  it("refused: two different awards sharing an id are each told once", async () => {
+    const { store, push, notify } = await connected();
+    const record = (item: number) => ({ id: "same", item, character: "Thessaly Ward", code: "item-lookup-failed" });
+    push({ kind: "refused", otherSite: 0, records: [record(19019)] });
+    push({ kind: "refused", otherSite: 0, records: [record(19019), record(19020)] });
+    push({ kind: "refused", otherSite: 0, records: [record(19019), record(19020)] });
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(store.get().activity.filter((a) => a.kind === "Not checked yet")).toHaveLength(2);
+  });
+
   it("refused with an unknown code keeps the usual words; mixed codes use the usual count wording", async () => {
     const { root, push, notify } = await connected();
     push(coded("something-new"));

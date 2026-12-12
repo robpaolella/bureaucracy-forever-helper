@@ -206,8 +206,10 @@ export function syncNews(
         events: [{ at, tone: "stop", kind: "Stopped", text: "The waiting list is damaged. Nothing was deleted." }],
       };
     case "refused": {
-      const fresh = sync.records.filter((r) => !told.refused.has(r.id));
-      fresh.forEach((r) => told.refused.add(r.id));
+      // Two different awards can share an id, so the item and character tell them apart.
+      const keyOf = (r: RefusedRecord) => [r.id, r.item, r.character, r.code].join("|");
+      const fresh = sync.records.filter((r) => !told.refused.has(keyOf(r)));
+      fresh.forEach((r) => told.refused.add(keyOf(r)));
       if (fresh.length === 0) break;
       const events = fresh.map<ActivityEvent>((r) => {
         const who = r.character ? `to ${r.character}. ` : "";
