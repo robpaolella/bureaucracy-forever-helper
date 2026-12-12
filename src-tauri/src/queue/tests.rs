@@ -107,7 +107,7 @@ fn removing_an_acknowledged_entry_removes_only_that_entry() {
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
 
     let rejected = Ack::Rejected {
-        code: "item-not-in-table".to_string(),
+        code: "item-not-forever".to_string(),
     };
     assert!(queue
         .remove_acknowledged(&award("aw-3333aaaa"), &rejected)
@@ -171,6 +171,19 @@ fn only_the_acknowledging_results_count() {
         Some(Ack::Rejected {
             code: "key-conflict".to_string()
         })
+    );
+    for code in ["item-not-forever", "unknown-character"] {
+        assert_eq!(
+            Ack::from_result("rejected", Some(code)),
+            Some(Ack::Rejected {
+                code: code.to_string()
+            })
+        );
+    }
+    // The site couldn't check the item yet: keep the operation and send it again.
+    assert_eq!(
+        Ack::from_result("rejected", Some("item-lookup-failed")),
+        None
     );
     assert_eq!(Ack::from_result("rejected", None), None);
     assert_eq!(Ack::from_result("rejected", Some("")), None);
