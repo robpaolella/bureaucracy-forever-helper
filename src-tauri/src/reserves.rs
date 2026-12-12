@@ -13,15 +13,19 @@
 //! also makes every request wait its turn on the one budget the raids list and the uploader
 //! share (`throttle`). A `429` is waited out as the site asks.
 //!
-//! The first file written (none there) is "in the game"; a later change is a reload prompt,
-//! and so is a file on disk from an earlier run that differs, but only if the game was
+//! The first file written (none there) is "in the game". A later write asks for `/reload`
+//! only for what the game can't learn otherwise (ADDON-SPEC 7.3), judged against the inbox
+//! last written or, after a start, the file on disk: a hand award, a void this helper didn't
+//! send, a raid newly on the list, or a change outside the award-derived fields after the
+//! raid's reserves lock (or to a raid whose lock isn't known). It asks only if the game was
 //! running at the write or can't be told: a game that is closed reads the file when it
-//! starts. The prompt stays until the game saves its variables after the write, which it
-//! does at `/reload`, or until a game process is seen that started after the write.
+//! starts. Each reason stays, whatever later writes bring, until the game saves its
+//! variables after the write that carried it, which it does at `/reload`, or a game process
+//! is seen that started after that write.
 //!
 //! Once a raid's `reservesLockAt` has passed, the first snapshot built at or after it is
-//! written even if nothing else changed (ADDON-SPEC 7.3), once per raid and lock time; that
-//! write asks for no reload and leaves one already asked for as it is.
+//! written even if nothing else changed, once per raid and lock time. For that raid, that
+//! write's changes outside the award-derived fields ask nothing.
 
 use crate::chatlog::{Env, KnownRaid, NamedRaid};
 use crate::commands::Engine;
@@ -83,11 +87,38 @@ pub enum ReservesState {
     Waiting,
     /// These raids' reserves are in the inbox and nothing has changed since.
     InGame { raids: Vec<String> },
-    /// The inbox changed and the game hasn't read it yet: `changed` are the raids that did.
+    /// The inbox changed and the game hasn't read it yet: `changed` are the raids that did,
+    /// and `reasons` what changed, in the order the changes arrived.
     Reload {
         raids: Vec<String>,
         changed: Vec<String>,
+        reasons: Vec<Reason>,
     },
+}
+
+/// A kind of change the game can't learn without a `/reload` (ADDON-SPEC 7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeKind {
+    /// Awards made by hand on the site.
+    HandAward,
+    /// Awards voided by anyone but this helper.
+    Void,
+    /// Reserves, the roster or the raid's details, after the raid's reserves lock.
+    AfterLock,
+    /// The same, for a raid whose lock isn't known.
+    Reserves,
+    /// The raid is newly on the list.
+    NewRaid,
+}
+
+/// One raid's change waiting for a `/reload`. `count` is how many awards, for hand awards
+/// and voids; 1 otherwise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reason {
+    pub raid: String,
+    pub kind: ChangeKind,
+    pub count: u32,
 }
 
 /// The reserves and what happened to them, as the commands and event carry it.
@@ -174,12 +205,48 @@ struct Control {
     stopped: bool,
 }
 
+/// A reason to ask, the raid it is for, and when the write that carried it was made.
+struct Pending {
+    id: String,
+    reason: Reason,
+    written_at: i64,
+}
+
 struct Inner {
     view: ReservesView,
-    /// When the latest write was made, Unix seconds.
-    written_at: i64,
+    /// The reasons the game hasn't loaded yet, oldest first.
+    pending: Vec<Pending>,
     /// The raids and bosses of the last snapshots fetched, for the chat log follower.
     known: Option<Vec<NamedRaid>>,
+}
+
+impl Inner {
+    /// Drops the reasons whose write the game has loaded, as `loaded` tells by its time.
+    fn game_loaded(&mut self, loaded: impl Fn(i64) -> bool) {
+        if let ReservesState::Reload { raids, .. } = &self.view.state {
+            let raids = raids.clone();
+            self.pending.retain(|p| !loaded(p.written_at));
+            self.view.state = pending_state(raids, &self.pending);
+        }
+    }
+}
+
+/// A reload prompt for what is pending, or in the game if nothing is.
+fn pending_state(raids: Vec<String>, pending: &[Pending]) -> ReservesState {
+    if pending.is_empty() {
+        return ReservesState::InGame { raids };
+    }
+    let mut changed: Vec<String> = Vec::new();
+    for p in pending {
+        if !changed.contains(&p.reason.raid) {
+            changed.push(p.reason.raid.clone());
+        }
+    }
+    ReservesState::Reload {
+        raids,
+        changed,
+        reasons: pending.iter().map(|p| p.reason.clone()).collect(),
+    }
 }
 
 struct Shared {
@@ -230,7 +297,7 @@ pub struct Reserves {
 }
 
 /// What the timer reads from the app.
-pub struct Inputs<R, V, T, N, G> {
+pub struct Inputs<R, V, T, N, G, H> {
     pub source: R,
     /// The upcoming raids list.
     pub raids: V,
@@ -240,15 +307,17 @@ pub struct Inputs<R, V, T, N, G> {
     pub now: N,
     /// Whether the game is running, and since when.
     pub game: G,
+    /// Whether this helper voided the award with this key since it started.
+    pub voided_here: H,
     pub timing: Timing,
 }
 
 impl Reserves {
     /// Starts the timer with the key and site from `engine`. `on_change` hears every change
     /// of the view.
-    pub fn start<S, R, V, T, N, G>(
+    pub fn start<S, R, V, T, N, G, H>(
         engine: Engine<S>,
-        inputs: Inputs<R, V, T, N, G>,
+        inputs: Inputs<R, V, T, N, G, H>,
         on_change: impl Fn(&ReservesView) + Send + Sync + 'static,
     ) -> Reserves
     where
@@ -258,13 +327,14 @@ impl Reserves {
         T: Fn() -> Option<PathBuf> + Send + 'static,
         N: Fn() -> i64 + Send + 'static,
         G: Fn() -> GameStatus + Send + 'static,
+        H: Fn(&str) -> bool + Send + 'static,
     {
         let shared = Arc::new(Shared {
             control: Mutex::default(),
             wake: Condvar::new(),
             inner: Mutex::new(Inner {
                 view: ReservesView::waiting(),
-                written_at: 0,
+                pending: Vec::new(),
                 known: None,
             }),
         });
@@ -303,6 +373,7 @@ impl Reserves {
                 changes: inner.view.changes,
                 ..ReservesView::waiting()
             };
+            inner.pending.clear();
             inner.known = None;
             inner.view.clone()
         };
@@ -311,16 +382,12 @@ impl Reserves {
     }
 
     /// The game saved its variables at `saved_at` (Unix seconds), which it does at `/reload`
-    /// and logout: a reload that was waiting for the latest write has happened.
+    /// and logout: the reasons written up to then are in the game.
     pub fn game_saved(&self, saved_at: i64) {
         let mut inner = self.shared.inner();
-        if saved_at < inner.written_at {
-            return;
-        }
-        if let ReservesState::Reload { raids, .. } = &inner.view.state {
-            inner.view.state = ReservesState::InGame {
-                raids: raids.clone(),
-            };
+        let before = inner.view.clone();
+        inner.game_loaded(|written_at| written_at <= saved_at);
+        if inner.view != before {
             let view = inner.view.clone();
             drop(inner);
             (self.on_change)(&view);
@@ -342,20 +409,65 @@ impl Reserves {
     }
 }
 
-/// One raid as last written: enough to tell whether it changed and to name it.
+/// One raid as last written: enough to tell whether it changed, how, and to name it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
     id: String,
     name: String,
     /// The raid's bytes in the file; empty if it can't be written.
     bytes: Vec<u8>,
+    facts: Facts,
 }
 
-enum Write {
-    First,
-    Changed(Vec<String>),
-    /// Nothing changed but a snapshot built after its raid's reserves lock (ADDON-SPEC 7.3).
-    AfterLock,
+/// What the reload rule (ADDON-SPEC 7.3) reads of one raid.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Facts {
+    /// The raid without its award-derived fields, `addon` and `generated` times, as bytes.
+    rest: Vec<u8>,
+    /// The catch-up's awards by key.
+    awards: HashMap<String, Award>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Award {
+    manual: bool,
+    voided: bool,
+}
+
+impl Facts {
+    fn of(data: &RaidData) -> Facts {
+        let without = |document: &Value, fields: &[&str]| {
+            let mut document = document.clone();
+            if let Some(object) = document.as_object_mut() {
+                for field in fields {
+                    object.remove(*field);
+                }
+            }
+            document
+        };
+        let rest = RaidData {
+            snapshot: without(&data.snapshot, &["awards", "addon", "generated"]),
+            catchup: (data.catchup.as_ref()).map(|c| without(c, &["awards", "voids", "generated"])),
+        };
+        let awards = (data.catchup.as_ref())
+            .and_then(|c| c["awards"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                let award = Award {
+                    manual: a["state"] == "manual",
+                    voided: a["voided"] == true,
+                };
+                Some((a["key"].as_str()?.to_string(), award))
+            })
+            .collect();
+        Facts {
+            // Rendered, so an empty list and an empty map, which the file doesn't tell
+            // apart, compare the same.
+            rest: inbox::render_inbox(&[rest], 0).unwrap_or_default(),
+            awards,
+        }
+    }
 }
 
 /// A raid's reserves lock as its snapshot states it, and when that snapshot was built.
@@ -385,10 +497,10 @@ impl Lock {
 /// time it was judged against.
 type AfterLock = HashMap<String, i64>;
 
-fn run<S, R, V, T, N, G>(
+fn run<S, R, V, T, N, G, H>(
     shared: &Shared,
     engine: &Engine<S>,
-    inputs: Inputs<R, V, T, N, G>,
+    inputs: Inputs<R, V, T, N, G, H>,
     on_change: &dyn Fn(&ReservesView),
 ) where
     S: SecretStore,
@@ -397,6 +509,7 @@ fn run<S, R, V, T, N, G>(
     T: Fn() -> Option<PathBuf>,
     N: Fn() -> i64,
     G: Fn() -> GameStatus,
+    H: Fn(&str) -> bool,
 {
     let Inputs {
         source,
@@ -404,6 +517,7 @@ fn run<S, R, V, T, N, G>(
         target,
         now,
         game,
+        voided_here,
         timing,
     } = inputs;
     // What was last written, and where: a new game folder starts from its own file.
@@ -471,6 +585,7 @@ fn run<S, R, V, T, N, G>(
                                     &mut after_lock,
                                     now(),
                                     &game,
+                                    &voided_here,
                                     &publish,
                                     &wanted,
                                 );
@@ -562,6 +677,7 @@ fn entries_of(raids: &[Raid], data: &[RaidData]) -> Vec<Entry> {
             id: raid.id.clone(),
             name: raid.name.clone(),
             bytes: inbox::render_inbox(&[data.without_times()], 0).unwrap_or_default(),
+            facts: Facts::of(data),
         })
         .collect()
 }
@@ -611,6 +727,7 @@ fn settle(
     after_lock: &mut AfterLock,
     now: i64,
     game: &dyn Fn() -> GameStatus,
+    voided_here: &dyn Fn(&str) -> bool,
     publish: &Publish<'_>,
     wanted: &dyn Fn() -> bool,
 ) {
@@ -625,29 +742,48 @@ fn settle(
             }
         }
     }
-    let due = locks
+    // The raids this write is the write after the lock for.
+    let due: Vec<&str> = locks
         .iter()
-        .any(|l| l.generated >= l.at && after_lock.get(&l.raid) != Some(&l.at));
-    let action = match last.as_ref() {
-        Some(old) if *old == entries => None,
-        Some(old) => Some(Write::Changed(changed_names(old, &entries))),
+        .filter(|l| l.generated >= l.at && after_lock.get(&l.raid) != Some(&l.at))
+        .map(|l| l.raid.as_str())
+        .collect();
+    let (changed, first) = match last.as_ref() {
+        Some(old) => (*old != entries, false),
         None => match inbox::compare_on_disk(path, data) {
-            OnDisk::Same => None,
-            OnDisk::Missing => Some(Write::First),
-            OnDisk::Different => Some(Write::Changed(names(&entries))),
+            OnDisk::Same => (false, false),
+            OnDisk::Missing => (true, true),
+            OnDisk::Different => (true, false),
         },
     };
-    let action = action.or(due.then_some(Write::AfterLock));
-    let Some(action) = action else {
+    if !changed && due.is_empty() {
         // Nothing to write. After a start, the file on disk is already right.
         *last = Some(entries.clone());
         publish(&|inner| {
             inner.view.problem = None;
             if first_look {
+                inner.pending.clear();
                 inner.view.state = in_game(&entries);
             }
         });
         return;
+    }
+    // Judged before the write, which replaces the file on disk an earlier run left.
+    let reasons = match last.as_ref() {
+        _ if first => Vec::new(),
+        Some(old) => {
+            let old = old
+                .iter()
+                .map(|e| (e.id.clone(), e.facts.clone()))
+                .collect();
+            reasons_to_ask(&entries, data, &old, &due, voided_here)
+        }
+        None => {
+            let old = (inbox::raids_on_disk(path).unwrap_or_default().iter())
+                .filter_map(|d| Some((d.snapshot["raid"].as_str()?.to_string(), Facts::of(d))))
+                .collect();
+            reasons_to_ask(&entries, data, &old, &due, voided_here)
+        }
     };
     match inbox::write_inbox_while(path, data, now, wanted) {
         Err(InboxError::Cancelled) => {}
@@ -659,90 +795,127 @@ fn settle(
             }
             // Only a game known to be closed, or one that started after this write and so
             // loaded the file, spares the officer a `/reload`.
-            let closed = matches!(action, Write::Changed(_))
-                && match game() {
-                    GameStatus::NotRunning => true,
-                    GameStatus::Running { started } => started > now,
-                    GameStatus::Unknown => false,
-                };
+            let closed = match game() {
+                GameStatus::NotRunning => true,
+                GameStatus::Running { started } => started > now,
+                GameStatus::Unknown => false,
+            };
             publish(&|inner| {
-                inner.written_at = now;
                 inner.view.problem = None;
+                if first_look || closed || entries.is_empty() {
+                    inner.pending.clear();
+                }
                 if entries.is_empty() {
                     // Nothing to load, so nothing to prompt for.
                     inner.view.state = ReservesState::Waiting;
                     return;
                 }
-                if matches!(action, Write::AfterLock) {
-                    // Asks nothing, and leaves a reload already asked for as it is.
-                    if first_look && !matches!(inner.view.state, ReservesState::Reload { .. }) {
-                        inner.view.state = in_game(&entries);
-                    }
+                if first {
+                    inner.view.changes += 1;
+                    inner.view.first = true;
+                    inner.view.state = in_game(&entries);
                     return;
                 }
-                inner.view.changes += 1;
-                match &action {
-                    Write::First => {
-                        inner.view.first = true;
-                        inner.view.state = in_game(&entries);
-                    }
-                    Write::AfterLock => {}
-                    Write::Changed(changed) => {
-                        inner.view.first = false;
-                        inner.view.state = match closed {
-                            // The game reads the file when it starts.
-                            true => in_game(&entries),
-                            false => ReservesState::Reload {
-                                raids: names(&entries),
-                                changed: changed.clone(),
-                            },
-                        };
+                // A raid that left the list asks nothing, and one that stays keeps its name.
+                inner
+                    .pending
+                    .retain(|p| entries.iter().any(|e| e.id == p.id));
+                for p in &mut inner.pending {
+                    if let Some(entry) = entries.iter().find(|e| e.id == p.id) {
+                        p.reason.raid = entry.name.clone();
                     }
                 }
+                if !closed && !reasons.is_empty() {
+                    add_reasons(&mut inner.pending, &reasons, now);
+                    inner.view.changes += 1;
+                    inner.view.first = false;
+                }
+                inner.view.state = pending_state(names(&entries), &inner.pending);
             });
         }
     }
 }
 
-/// While a reload is asked for, looks for a game that started after the write: it loaded the
-/// latest file, so the prompt is cleared. Anything else, an unknown answer included, keeps it.
-fn clear_if_game_restarted(shared: &Shared, game: &dyn Fn() -> GameStatus, publish: &Publish<'_>) {
-    let written_at = {
-        let inner = shared.inner();
-        match inner.view.state {
-            ReservesState::Reload { .. } => inner.written_at,
-            _ => return,
-        }
-    };
-    // Strictly later: the same second can't be told from a game that was already running.
-    if matches!(game(), GameStatus::Running { started } if started > written_at) {
-        publish(&|inner| {
-            if inner.written_at != written_at {
-                return;
-            }
-            if let ReservesState::Reload { raids, .. } = &inner.view.state {
-                inner.view.state = ReservesState::InGame {
-                    raids: raids.clone(),
+/// What in `entries` (fetched as `data`) the game can't learn without a `/reload`, compared
+/// with `old` (by raid id), each with its raid id, in list order (ADDON-SPEC 7.3). `due` are
+/// the raids this write is the write after the lock for.
+fn reasons_to_ask(
+    entries: &[Entry],
+    data: &[RaidData],
+    old: &HashMap<String, Facts>,
+    due: &[&str],
+    voided_here: &dyn Fn(&str) -> bool,
+) -> Vec<(String, Reason)> {
+    let mut found = Vec::new();
+    for (entry, data) in entries.iter().zip(data) {
+        let mut add = |kind, count: usize| {
+            if count > 0 {
+                let reason = Reason {
+                    raid: entry.name.clone(),
+                    kind,
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
                 };
+                found.push((entry.id.clone(), reason));
             }
-        });
+        };
+        let Some(was) = old.get(&entry.id) else {
+            add(ChangeKind::NewRaid, 1);
+            continue;
+        };
+        let new = &entry.facts;
+        let hand = (new.awards.iter())
+            .filter(|(key, a)| a.manual && !a.voided && !was.awards.contains_key(*key))
+            .count();
+        let voids = (new.awards.iter())
+            .filter(|(key, a)| {
+                a.voided && !was.awards.get(*key).is_some_and(|w| w.voided) && !voided_here(key)
+            })
+            .count();
+        add(ChangeKind::HandAward, hand);
+        add(ChangeKind::Void, voids);
+        if new.rest != was.rest && !due.contains(&entry.id.as_str()) {
+            match Lock::of(&data.snapshot) {
+                // The helper can't tell whether the lock has passed, so it asks.
+                None => add(ChangeKind::Reserves, 1),
+                Some(lock) if lock.generated >= lock.at => add(ChangeKind::AfterLock, 1),
+                Some(_) => {}
+            }
+        }
+    }
+    found
+}
+
+/// Adds `reasons`, written at `now`, to those pending. One already pending for the same raid
+/// and kind keeps its place, adds the count and waits for this write.
+fn add_reasons(pending: &mut Vec<Pending>, reasons: &[(String, Reason)], now: i64) {
+    for (id, reason) in reasons {
+        let same = |p: &&mut Pending| p.id == *id && p.reason.kind == reason.kind;
+        match pending.iter_mut().find(same) {
+            Some(p) => {
+                if matches!(reason.kind, ChangeKind::HandAward | ChangeKind::Void) {
+                    p.reason.count = p.reason.count.saturating_add(reason.count);
+                }
+                p.written_at = now;
+            }
+            None => pending.push(Pending {
+                id: id.clone(),
+                reason: reason.clone(),
+                written_at: now,
+            }),
+        }
     }
 }
 
-/// The raids that are new or different, then those that were dropped; every raid if only
-/// the order changed.
-fn changed_names(old: &[Entry], new: &[Entry]) -> Vec<String> {
-    let differs = |e: &&Entry| !old.contains(e);
-    let gone = old.iter().filter(|o| !new.iter().any(|e| e.id == o.id));
-    let changed: Vec<String> = new
-        .iter()
-        .filter(differs)
-        .chain(gone)
-        .map(|e| e.name.clone())
-        .collect();
-    match changed.is_empty() {
-        true => names(new),
-        false => changed,
+/// While a reload is asked for, looks for a game that started after the writes: it loaded
+/// the latest file, so their reasons are cleared. Anything else, an unknown answer included,
+/// keeps them.
+fn clear_if_game_restarted(shared: &Shared, game: &dyn Fn() -> GameStatus, publish: &Publish<'_>) {
+    if !matches!(shared.inner().view.state, ReservesState::Reload { .. }) {
+        return;
+    }
+    // Strictly later: the same second can't be told from a game that was already running.
+    if let GameStatus::Running { started } = game() {
+        publish(&|inner| inner.game_loaded(|written_at| written_at < started));
     }
 }
 

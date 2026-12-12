@@ -309,6 +309,28 @@ fn the_generated_times_on_disk_are_read_by_raid() {
 }
 
 #[test]
+fn the_raids_on_disk_read_back_as_written() {
+    let dir = scratch_dir();
+    let target = dir.join("Inbox.lua");
+    assert!(raids_on_disk(&target).is_none());
+    let written = raid(worked_example());
+    write_inbox(&target, &[written], 1).unwrap();
+    let read = raids_on_disk(&target).unwrap();
+    assert_eq!(read.len(), 1);
+    // Item ids keyed by number read back as the site's text keys, and the same data renders
+    // to the same bytes.
+    assert_eq!(read[0].snapshot["reserves"]["16805"][0]["char"], "Ana Vale");
+    assert_eq!(
+        render_inbox(&read, 1).unwrap(),
+        render_inbox(&[raid(worked_example())], 1).unwrap()
+    );
+    fs::write(&target, "not an inbox").unwrap();
+    assert!(raids_on_disk(&target).is_none());
+    write_inbox(&target, &[], 1).unwrap();
+    assert_eq!(raids_on_disk(&target).unwrap().len(), 0);
+}
+
+#[test]
 fn unknown_keys_are_refused() {
     let mut s = worked_example();
     s["note"] = json!("x");

@@ -138,8 +138,19 @@ export type ReservesState =
   | { kind: "waiting" }
   /** These raids' reserves are in the add-on's inbox and nothing has changed since. */
   | { kind: "inGame"; raids: string[] }
-  /** The inbox changed and the game hasn't read it: `changed` are the raids that did. */
-  | { kind: "reload"; raids: string[]; changed: string[] };
+  /** The inbox changed and the game hasn't read it: `changed` are the raids that did, and
+   * `reasons` what changed, in the order the changes arrived. */
+  | { kind: "reload"; raids: string[]; changed: string[]; reasons: ReloadReason[] };
+
+/** A change the game can't learn without a /reload (`Reason` in reserves.rs). `count` is how
+ * many awards, for hand awards and voids; 1 otherwise. */
+export interface ReloadReason {
+  raid: string;
+  /** Hand awards; voids made elsewhere; reserves, roster or details changed after the lock,
+   * or for a raid whose lock isn't known; a raid new to the list. */
+  kind: "handAward" | "void" | "afterLock" | "reserves" | "newRaid";
+  count: number;
+}
 
 export interface ReservesView {
   state: ReservesState;

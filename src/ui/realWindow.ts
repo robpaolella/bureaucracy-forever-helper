@@ -1,7 +1,7 @@
 // The real helper window: the screens from app.ts drawn from one state, with the Guild site
 // row filled in by the key engine through the bridge. Later issues add their own rows and
 // Settings sections by changing the state through the same store.
-import type { Bridge, ChangeOutcome, LoginOutcome, ChatEvent, RaidChoice, FolderOutcome, KeyOutcome, RaidsView, ReservesView, SyncStatus } from "../bridge";
+import type { Bridge, ChangeOutcome, LoginOutcome, ChatEvent, RaidChoice, FolderOutcome, KeyOutcome, RaidsView, ReloadReason, ReservesView, SyncStatus } from "../bridge";
 import { createStore, type Store } from "../state";
 import { mountApp, type AppState, type KeyStep } from "./app";
 import { addonRow, addonSwitchSection, addonUpdates } from "./addonUpdate";
@@ -55,7 +55,7 @@ export function reservesRow(view: RaidsView, reserves?: ReservesView): ChainRow 
               word: RELOAD_WORD,
               detail: `${nameList(state.changed)} changed`,
               broken: true,
-              message: { text: `Reserves for ${nameList(state.changed)} changed. Type /reload in game to load them.` },
+              message: { text: `${whatChanged(state.changed, state.reasons)} Type /reload in game to load them.` },
             }
           : waiting("Next 12 hours");
     return {
@@ -78,6 +78,31 @@ export function reservesRow(view: RaidsView, reserves?: ReservesView): ChainRow 
 }
 
 const NO_RAIDS_WORD = "No raids soon";
+
+/** One clause for a change the game can't learn without a /reload. */
+function reasonClause({ raid, kind, count }: ReloadReason): string {
+  switch (kind) {
+    case "handAward":
+      return count === 1 ? `a hand award was added to ${raid}` : `${count} hand awards were added to ${raid}`;
+    case "void":
+      return count === 1 ? `an award in ${raid} was voided` : `${count} awards in ${raid} were voided`;
+    case "afterLock":
+      return `reserves for ${raid} changed after the lock`;
+    case "reserves":
+      return `reserves for ${raid} changed`;
+    case "newRaid":
+      return `${raid} was added`;
+  }
+}
+
+/**
+ * What changed, as one sentence with a clause for each raid and kind of change in the order
+ * they arrived: "Reserves for Barrow Deeps changed after the lock."
+ */
+export function whatChanged(changed: readonly string[], reasons: readonly ReloadReason[]): string {
+  const text = reasons.length > 0 ? nameList(reasons.map(reasonClause)) : `reserves for ${nameList(changed)} changed`;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+}
 
 /**
  * The connected headline, from the Reserves row: "Type /reload in game" while a reload is
@@ -608,7 +633,7 @@ export async function startWindow(
     if (view.state.kind === "reload") {
       // A notice that can't be raised leaves the amber row, status and Activity line to say it.
       bridge
-        .notify({ headline: "Type /reload in game", detail: `Reserves for ${nameList(view.state.changed)} are ready.` })
+        .notify({ headline: "Type /reload in game", detail: whatChanged(view.state.changed, view.state.reasons) })
         .catch(() => {});
     }
   }

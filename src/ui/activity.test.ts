@@ -90,7 +90,7 @@ describe("reservesEvent", () => {
     expect(reservesEvent(view({ kind: "inGame", raids: ["Molten Core", "Blackwing Lair"] }, true), 1)).toEqual({
       at: 1, tone: "ok", kind: "Reserves written", text: "for Molten Core and Blackwing Lair. Type /reload in game.",
     });
-    expect(reservesEvent(view({ kind: "reload", raids: ["Molten Core"], changed: ["Molten Core"] }), 1)).toEqual({
+    expect(reservesEvent(view({ kind: "reload", raids: ["Molten Core"], changed: ["Molten Core"], reasons: [] }), 1)).toEqual({
       at: 1, tone: "warn", kind: "Reserves changed", text: "for Molten Core. Type /reload in game.",
     });
     expect(reservesEvent(view({ kind: "waiting" }), 1)).toBeUndefined();

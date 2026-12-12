@@ -75,6 +75,14 @@ fn raid(id: &str, name: &str) -> Raid {
     }
 }
 
+fn reason(raid: &str, kind: ChangeKind, count: u32) -> Reason {
+    Reason {
+        raid: raid.to_string(),
+        kind,
+        count,
+    }
+}
+
 fn view_of(state: RaidsState, raids: Vec<Raid>) -> RaidsView {
     RaidsView { state, raids }
 }
@@ -86,6 +94,26 @@ fn snapshot(id: &str, name: &str, reserve: &str) -> Value {
 
 fn catchup(id: &str) -> Value {
     json!({ "formatVersion": 1, "raid": id, "awards": [], "voids": [] })
+}
+
+/// A catch-up award (ADDON-SPEC 3.4) in `state`.
+fn award(key: &str, state: &str, voided: bool) -> Value {
+    json!({ "key": key, "boss": "lb_trash", "item": 18861, "char": "Dee Holt", "user": "u_dee",
+        "method": "OPEN_ROLL", "roll": 64, "voided": voided, "state": state, "at": 900 })
+}
+
+fn catchup_with(id: &str, awards: Vec<Value>) -> Value {
+    let mut c = catchup(id);
+    c["awards"] = json!(awards);
+    c
+}
+
+/// The reasons a reload is asked for, none when it isn't.
+fn reasons(view: &ReservesView) -> Vec<Reason> {
+    match &view.state {
+        ReservesState::Reload { reasons, .. } => reasons.clone(),
+        _ => Vec::new(),
+    }
 }
 
 type Answer = Result<Value, RaidsFailure>;
@@ -174,6 +202,8 @@ struct Rig {
     folder: Arc<Mutex<PathBuf>>,
     now: Arc<AtomicI64>,
     game: Arc<Mutex<GameStatus>>,
+    /// The keys of the awards this helper voided.
+    sent: Arc<Mutex<Vec<String>>>,
     events: Arc<Mutex<Vec<ReservesView>>>,
 }
 
@@ -240,6 +270,7 @@ impl Rig {
         let folder = Arc::new(Mutex::new(inbox.clone()));
         let now = Arc::new(AtomicI64::new(WRITTEN));
         let events: Arc<Mutex<Vec<ReservesView>>> = Arc::default();
+        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
         let reserves = Reserves::start(
             engine(key),
             Inputs {
@@ -260,6 +291,10 @@ impl Rig {
                     let game = Arc::clone(&game);
                     move || *game.lock().unwrap()
                 },
+                voided_here: {
+                    let sent = Arc::clone(&sent);
+                    move |key: &str| sent.lock().unwrap().iter().any(|k| k == key)
+                },
                 timing,
             },
             {
@@ -275,12 +310,27 @@ impl Rig {
             folder,
             now,
             game,
+            sent,
             events,
         }
     }
 
     fn file(&self) -> Option<Vec<u8>> {
         fs::read(&self.inbox).ok()
+    }
+
+    /// Waits for the file to hold `text`.
+    fn wait_for_file(&self, what: &str, text: &str) {
+        self.wait_for(what, |_| {
+            self.file()
+                .is_some_and(|f| String::from_utf8_lossy(&f).contains(text))
+        });
+    }
+
+    /// Serves `r1`-style catch-up awards for raid `id` from now on.
+    fn set_awards(&self, id: &str, awards: Vec<Value>) {
+        self.source
+            .set(id, Part::Catchup, Ok(catchup_with(id, awards)));
     }
 
     fn wait_for(&self, what: &str, mut done: impl FnMut(&ReservesView) -> bool) {
@@ -391,6 +441,7 @@ fn the_first_write_is_in_the_game_and_a_change_asks_for_a_reload() {
         ReservesState::Reload {
             raids: vec!["Molten Core".into(), "Blackwing Lair".into()],
             changed: vec!["Molten Core".into()],
+            reasons: vec![reason("Molten Core", ChangeKind::Reserves, 1)],
         }
     );
     assert!(!view.first);
@@ -465,7 +516,13 @@ fn a_file_from_an_earlier_run_that_differs_asks_for_a_reload() {
     rig.wait_for("a reload prompt", |v| {
         matches!(v.state, ReservesState::Reload { .. })
     });
-    assert_eq!(rig.reserves.view().changes, 1);
+    let view = rig.reserves.view();
+    assert_eq!(view.changes, 1);
+    // The raid isn't in the old file, so it is new to the game.
+    assert_eq!(
+        reasons(&view),
+        [reason("Molten Core", ChangeKind::NewRaid, 1)]
+    );
 }
 
 #[test]
@@ -763,6 +820,10 @@ fn the_view_serialises_for_the_window() {
         state: ReservesState::Reload {
             raids: vec!["Molten Core".into()],
             changed: vec!["Molten Core".into()],
+            reasons: vec![
+                reason("Molten Core", ChangeKind::HandAward, 2),
+                reason("Molten Core", ChangeKind::AfterLock, 1),
+            ],
         },
         changes: 2,
         first: false,
@@ -770,9 +831,20 @@ fn the_view_serialises_for_the_window() {
     };
     assert_eq!(
         serde_json::to_value(&view).unwrap(),
-        json!({ "state": { "kind": "reload", "raids": ["Molten Core"], "changed": ["Molten Core"] },
+        json!({ "state": { "kind": "reload", "raids": ["Molten Core"], "changed": ["Molten Core"],
+                "reasons": [
+                    { "raid": "Molten Core", "kind": "handAward", "count": 2 },
+                    { "raid": "Molten Core", "kind": "afterLock", "count": 1 }
+                ] },
             "changes": 2, "first": false, "problem": null })
     );
+    for (kind, name) in [
+        (ChangeKind::Void, "void"),
+        (ChangeKind::Reserves, "reserves"),
+        (ChangeKind::NewRaid, "newRaid"),
+    ] {
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
+    }
     assert_eq!(
         serde_json::to_value(ReservesState::InGame { raids: vec![] }).unwrap(),
         json!({ "kind": "inGame", "raids": [] })
@@ -989,11 +1061,10 @@ fn reload_now(v: &ReservesView) -> bool {
 #[test]
 fn a_changed_file_while_the_game_is_closed_is_in_the_game() {
     let rig = rig_with_game(GameStatus::NotRunning, OLD_FILE);
-    rig.wait_for("a write", |v| v.changes == 1);
-    assert!(in_game_now(&rig.reserves.view()));
-    assert!(!rig.reserves.view().first);
+    rig.wait_for_file("the write", "Molten Core");
     rig.settle();
-    assert!(in_game_now(&rig.reserves.view()));
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 0, "{view:?}");
 }
 
 #[test]
@@ -1051,8 +1122,10 @@ fn a_game_that_started_after_the_write_is_already_loaded() {
         },
         OLD_FILE,
     );
-    rig.wait_for("a write", |v| v.changes == 1);
-    assert!(in_game_now(&rig.reserves.view()));
+    rig.wait_for_file("the write", "Molten Core");
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 0, "{view:?}");
 }
 
 // The write after the reserves lock (ADDON-SPEC 7.3).
@@ -1131,19 +1204,22 @@ fn a_first_write_already_after_the_lock_needs_no_second_one() {
 }
 
 #[test]
-fn a_change_with_the_lock_write_asks_as_before() {
+fn a_reserve_change_the_write_after_the_lock_carries_asks_nothing() {
     let rig = locked_rig(500);
     rig.wait_for("the first write", |v| v.changes == 1);
     rig.source.serve_again(locked(1_500, "Bo"));
-    rig.wait_for("a reload prompt", reload_now);
-    assert_eq!(rig.reserves.view().changes, 2);
+    rig.wait_for_file("the write after the lock", "generated=1500");
+    assert!(file_text(&rig).contains("Bo"));
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 1, "{view:?}");
 }
 
 #[test]
 fn the_write_after_the_lock_leaves_a_reload_already_asked_for() {
     let rig = locked_rig(500);
     rig.wait_for("the first write", |v| v.changes == 1);
-    rig.source.serve_again(locked(600, "Bo"));
+    rig.set_awards("r1", vec![award("aw-1", "manual", false)]);
     rig.wait_for("a reload prompt", reload_now);
     let asked = rig.reserves.view();
     rig.source.serve_again(locked(1_500, "Bo"));
@@ -1225,15 +1301,25 @@ fn a_new_lock_time_starts_the_write_after_it_again() {
     let mut moved = locked(2_500, "Ana");
     moved["reservesLockAt"] = json!(2_000);
     moved["startsAt"] = json!(9_000);
-    // That change is a change to the file (the lock time), so it asks as today; the next
-    // fetch built after the new lock is then already written.
+    // The written snapshot was built before the new lock, so this is the write after it,
+    // which asks nothing for the details it carries (ADDON-SPEC 7.3).
     rig.source.serve_again(moved.clone());
-    rig.wait_for("the moved lock", |v| v.changes == 2);
-    assert!(file_text(&rig).contains("reservesLockAt=2000"));
+    rig.wait_for_file("the moved lock", "reservesLockAt=2000");
+    rig.settle();
+    assert_eq!(rig.reserves.view().changes, 1);
+    // A later change is after the new lock, and asks.
+    moved["generated"] = json!(2_600);
+    moved["reserves"] = locked(0, "Bo")["reserves"].clone();
+    rig.source.serve_again(moved);
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [reason("Molten Core", ChangeKind::AfterLock, 1)]
+    );
 }
 
 #[test]
-fn a_reserve_change_before_the_lock_writes_as_today_then_the_lock_writes_once_silently() {
+fn a_reserve_change_before_the_lock_asks_nothing_and_one_after_it_asks() {
     let source = FakeSource::default();
     serve_locked(&source, locked(500, "Ana"));
     let rig = Rig::build_with_game(
@@ -1247,20 +1333,365 @@ fn a_reserve_change_before_the_lock_writes_as_today_then_the_lock_writes_once_si
     );
     rig.wait_for("the first write", |v| v.changes == 1);
     rig.now.store(1_500, Ordering::SeqCst);
+    // Before the lock: written for the next reload, but nothing asks.
     rig.source.serve_again(locked(600, "Bo"));
-    rig.wait_for("a reload prompt", reload_now);
-    assert_eq!(rig.reserves.view().changes, 2);
-    // The officer reloads; then the lock passes with no other change.
-    rig.reserves.game_saved(1_600);
-    assert!(in_game_now(&rig.reserves.view()));
+    rig.wait_for_file("the change before the lock", "Bo");
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 1, "{view:?}");
+    // The lock passes with no other change: written once, silently.
     rig.now.store(2_000, Ordering::SeqCst);
     rig.source.serve_again(locked(1_500, "Bo"));
-    rig.wait_for("the write after the lock", |_| {
-        file_text(&rig).contains("generated=1500")
-    });
+    rig.wait_for_file("the write after the lock", "generated=1500");
+    rig.settle();
     let view = rig.reserves.view();
-    assert!(in_game_now(&view) && view.changes == 2, "{view:?}");
+    assert!(in_game_now(&view) && view.changes == 1, "{view:?}");
     rig.source.serve_again(locked(1_800, "Bo"));
     rig.settle();
     assert!(file_text(&rig).contains("generated=1500"));
+    // A change after the lock asks.
+    rig.now.store(3_000, Ordering::SeqCst);
+    rig.source.serve_again(locked(1_900, "Cy"));
+    rig.wait_for("a reload prompt", reload_now);
+    let view = rig.reserves.view();
+    assert_eq!(view.changes, 2);
+    assert_eq!(
+        reasons(&view),
+        [reason("Molten Core", ChangeKind::AfterLock, 1)]
+    );
+}
+
+// When a write asks for `/reload` (ADDON-SPEC 7.3).
+
+fn set_now(rig: &Rig, now: i64) {
+    rig.now.store(now, Ordering::SeqCst);
+}
+
+#[test]
+fn a_reason_stays_through_award_only_changes_until_the_game_reloads() {
+    let rig = Rig::serving(one_raid(), &[("r1", "Molten Core", "Ana")]);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    // No lock is known, so a reserve change asks.
+    set_now(&rig, 2_000);
+    rig.source.serve("r1", "Molten Core", "Bo");
+    rig.wait_for("a reload prompt", reload_now);
+    // A game's award rewrites the file but neither asks nor clears the ask.
+    set_now(&rig, 3_000);
+    rig.set_awards("r1", vec![award("aw-1", "confirmed", false)]);
+    rig.wait_for_file("the award", "aw-1");
+    rig.settle();
+    let view = rig.reserves.view();
+    assert_eq!(view.changes, 2);
+    assert_eq!(
+        reasons(&view),
+        [reason("Molten Core", ChangeKind::Reserves, 1)]
+    );
+    // A reload after the write that asked clears it, though a later write came since.
+    rig.reserves.game_saved(1_999);
+    assert!(reload_now(&rig.reserves.view()));
+    rig.reserves.game_saved(2_500);
+    assert!(in_game_now(&rig.reserves.view()));
+}
+
+#[test]
+fn a_reload_clears_only_the_reasons_written_before_it() {
+    let rig = Rig::serving(one_raid(), &[("r1", "Molten Core", "Ana")]);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    set_now(&rig, 2_000);
+    rig.source.serve("r1", "Molten Core", "Bo");
+    rig.wait_for("a reload prompt", reload_now);
+    set_now(&rig, 3_000);
+    rig.set_awards("r1", vec![award("aw-1", "manual", false)]);
+    rig.wait_for("the hand award", |v| v.changes == 3);
+    rig.reserves.game_saved(2_500);
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [reason("Molten Core", ChangeKind::HandAward, 1)]
+    );
+    // A game started after the later write has loaded it too.
+    *rig.game.lock().unwrap() = GameStatus::Running { started: 3_001 };
+    rig.wait_for("the prompt to clear", in_game_now);
+    assert_eq!(rig.reserves.view().changes, 3);
+}
+
+#[test]
+fn awards_undos_corrections_and_state_changes_from_a_game_ask_nothing() {
+    let source = served_one();
+    source.set(
+        "r1",
+        Part::Catchup,
+        Ok(catchup_with("r1", vec![award("aw-1", "announced", false)])),
+    );
+    let rig = Rig::with_source(one_raid(), quick(), true, true, source);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    // A confirmation.
+    rig.set_awards("r1", vec![award("aw-1", "confirmed", false)]);
+    rig.wait_for_file("the confirmation", "confirmed");
+    // A new award.
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "confirmed", false),
+            award("aw-2", "announced", false),
+        ],
+    );
+    rig.wait_for_file("the new award", "aw-2");
+    // An undo this helper sent.
+    rig.sent.lock().unwrap().push("aw-1".into());
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "confirmed", true),
+            award("aw-2", "announced", false),
+        ],
+    );
+    rig.wait_for_file("the undo", "voided=true");
+    // A correction: the original voided by this helper's replace, and the new award.
+    rig.sent.lock().unwrap().push("aw-2".into());
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "confirmed", true),
+            award("aw-2", "announced", true),
+            award("aw-3", "confirmed", false),
+        ],
+    );
+    rig.wait_for_file("the correction", "aw-3");
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 1, "{view:?}");
+}
+
+#[test]
+fn a_hand_award_asks() {
+    let rig = Rig::serving(one_raid(), &[("r1", "Molten Core", "Ana")]);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "manual", false),
+            award("aw-2", "manual", false),
+        ],
+    );
+    rig.wait_for("a reload prompt", reload_now);
+    let view = rig.reserves.view();
+    assert_eq!(view.changes, 2);
+    assert_eq!(
+        reasons(&view),
+        [reason("Molten Core", ChangeKind::HandAward, 2)]
+    );
+}
+
+#[test]
+fn a_void_this_helper_did_not_send_asks_and_one_it_sent_does_not() {
+    let source = served_one();
+    source.set(
+        "r1",
+        Part::Catchup,
+        Ok(catchup_with(
+            "r1",
+            vec![
+                award("aw-1", "confirmed", false),
+                award("aw-2", "confirmed", false),
+            ],
+        )),
+    );
+    let rig = Rig::with_source(one_raid(), quick(), true, true, source);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.sent.lock().unwrap().push("aw-1".into());
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "confirmed", true),
+            award("aw-2", "confirmed", true),
+        ],
+    );
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [reason("Molten Core", ChangeKind::Void, 1)]
+    );
+}
+
+#[test]
+fn a_raid_newly_on_the_list_asks() {
+    let rig = Rig::serving(
+        one_raid(),
+        &[("r1", "Molten Core", "Ana"), ("r2", "Blackwing Lair", "Bo")],
+    );
+    rig.wait_for("the first write", |v| v.changes == 1);
+    *rig.raids.lock().unwrap() = two_raids();
+    rig.wait_for("a reload prompt", reload_now);
+    let view = rig.reserves.view();
+    assert_eq!(
+        reasons(&view),
+        [reason("Blackwing Lair", ChangeKind::NewRaid, 1)]
+    );
+    assert!(
+        matches!(&view.state, ReservesState::Reload { changed, .. } if changed == &["Blackwing Lair"])
+    );
+}
+
+#[test]
+fn a_raid_leaving_the_list_and_a_new_addon_version_never_ask() {
+    let rig = Rig::serving(
+        two_raids(),
+        &[("r1", "Molten Core", "Ana"), ("r2", "Blackwing Lair", "Bo")],
+    );
+    rig.wait_for("the first write", |v| v.changes == 1);
+    let mut snap = snapshot("r1", "Molten Core", "Ana");
+    snap["addon"] = json!({ "version": "0.2.0", "url": "https://example.com/addon" });
+    rig.source.serve_again(snap);
+    rig.wait_for_file("the new add-on version", "0.2.0");
+    // A raid with a reason pending leaves the list: the reason goes with it.
+    rig.set_awards("r2", vec![award("aw-1", "manual", false)]);
+    rig.wait_for("a reload prompt", reload_now);
+    *rig.raids.lock().unwrap() = one_raid();
+    rig.wait_for("the prompt to clear", in_game_now);
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 2, "{view:?}");
+    assert!(!file_text(&rig).contains("Blackwing Lair"));
+}
+
+#[test]
+fn a_raid_without_a_lock_asks_for_a_change_outside_the_awards() {
+    let rig = Rig::serving(one_raid(), &[("r1", "Molten Core", "Ana")]);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    let mut snap = snapshot("r1", "Molten Core", "Ana");
+    snap["roster"] = json!([{ "user": "u", "char": "Ana Vale", "role": "tank" }]);
+    rig.source.serve_again(snap);
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [reason("Molten Core", ChangeKind::Reserves, 1)]
+    );
+}
+
+#[test]
+fn the_write_after_the_lock_asks_for_hand_awards_and_unsent_voids_only() {
+    let source = FakeSource::default();
+    source.set("r1", Part::Snapshot, Ok(locked(500, "Ana")));
+    source.set(
+        "r1",
+        Part::Catchup,
+        Ok(catchup_with("r1", vec![award("aw-1", "confirmed", false)])),
+    );
+    let rig = Rig::with_source(one_raid(), quick(), true, true, source);
+    rig.wait_for("the first write", |v| v.changes == 1);
+    rig.source.serve_again(locked(1_500, "Bo"));
+    rig.set_awards(
+        "r1",
+        vec![
+            award("aw-1", "confirmed", true),
+            award("aw-2", "manual", false),
+        ],
+    );
+    rig.wait_for("a reload prompt", reload_now);
+    rig.settle();
+    assert!(file_text(&rig).contains("generated=1500"));
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [
+            reason("Molten Core", ChangeKind::HandAward, 1),
+            reason("Molten Core", ChangeKind::Void, 1),
+        ]
+    );
+}
+
+#[test]
+fn several_reasons_are_named_in_the_order_they_arrived() {
+    let rig = Rig::serving(
+        two_raids(),
+        &[("r1", "Molten Core", "Ana"), ("r2", "Blackwing Lair", "Bo")],
+    );
+    rig.wait_for("the first write", |v| v.changes == 1);
+    set_now(&rig, 2_000);
+    rig.set_awards("r2", vec![award("aw-1", "manual", false)]);
+    rig.wait_for("the first reason", |v| v.changes == 2);
+    set_now(&rig, 3_000);
+    rig.source.serve_again(snapshot("r1", "Molten Core", "Cy"));
+    rig.set_awards(
+        "r2",
+        vec![
+            award("aw-1", "manual", false),
+            award("aw-2", "manual", false),
+        ],
+    );
+    rig.wait_for("the next reasons", |v| v.changes == 3);
+    let view = rig.reserves.view();
+    assert_eq!(
+        reasons(&view),
+        [
+            reason("Blackwing Lair", ChangeKind::HandAward, 2),
+            reason("Molten Core", ChangeKind::Reserves, 1),
+        ]
+    );
+    assert!(
+        matches!(&view.state, ReservesState::Reload { changed, .. } if changed == &["Blackwing Lair", "Molten Core"])
+    );
+}
+
+/// A file an earlier run left: `r1` with an empty roster and a boss with no items, which the
+/// file can't tell from empty maps, and the catch-up's awards.
+fn earlier_run(awards: Vec<Value>) -> (Value, Vec<u8>) {
+    let mut snap = snapshot("r1", "Molten Core", "Ana");
+    snap["roster"] = json!([]);
+    snap["standby"] = json!([]);
+    snap["bosses"] = json!([{ "id": "lb_trash", "name": "Trash", "trash": true, "items": [] }]);
+    let file = inbox::render_inbox(
+        &[RaidData {
+            snapshot: snap.clone(),
+            catchup: Some(catchup_with("r1", awards)),
+        }],
+        5,
+    )
+    .unwrap();
+    (snap, file)
+}
+
+#[test]
+fn after_a_restart_while_the_game_runs_the_file_on_disk_is_judged_by_the_rule() {
+    let running = GameStatus::Running { started: 10 };
+    // Only a game's awards differ from the file on disk: rewritten, nothing asked.
+    let (snap, old) = earlier_run(vec![award("aw-1", "announced", false)]);
+    let source = FakeSource::default();
+    source.set("r1", Part::Snapshot, Ok(snap.clone()));
+    source.set(
+        "r1",
+        Part::Catchup,
+        Ok(catchup_with(
+            "r1",
+            vec![
+                award("aw-1", "confirmed", false),
+                award("aw-2", "announced", false),
+            ],
+        )),
+    );
+    let rig = Rig::build_with_game(one_raid(), quick(), true, true, source, Some(&old), running);
+    rig.wait_for_file("the rewrite", "aw-2");
+    rig.settle();
+    let view = rig.reserves.view();
+    assert!(in_game_now(&view) && view.changes == 0, "{view:?}");
+
+    // A hand award the file on disk lacks asks: the game may never have read it.
+    let source = FakeSource::default();
+    source.set("r1", Part::Snapshot, Ok(snap));
+    source.set(
+        "r1",
+        Part::Catchup,
+        Ok(catchup_with(
+            "r1",
+            vec![
+                award("aw-1", "announced", false),
+                award("aw-3", "manual", false),
+            ],
+        )),
+    );
+    let rig = Rig::build_with_game(one_raid(), quick(), true, true, source, Some(&old), running);
+    rig.wait_for("a reload prompt", reload_now);
+    assert_eq!(
+        reasons(&rig.reserves.view()),
+        [reason("Molten Core", ChangeKind::HandAward, 1)]
+    );
 }

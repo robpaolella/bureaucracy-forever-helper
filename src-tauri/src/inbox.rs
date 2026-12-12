@@ -268,6 +268,46 @@ pub fn generated_on_disk(target: &Path) -> HashMap<String, i64> {
     found
 }
 
+/// The raids in the file at `target`, read back into the site's form. The file can't tell an
+/// empty list from an empty map, so both read as an empty list. `None` if there is no file
+/// or it can't be read as an inbox.
+pub fn raids_on_disk(target: &Path) -> Option<Vec<RaidData>> {
+    fn to_json(value: &Lua) -> Value {
+        match value {
+            Lua::Bool(b) => Value::Bool(*b),
+            Lua::Int(i) => Value::from(*i),
+            Lua::Str(s) => Value::String(s.clone()),
+            Lua::Table(fields) if fields.iter().all(|(key, _)| key.is_none()) => {
+                Value::Array(fields.iter().map(|(_, v)| to_json(v)).collect())
+            }
+            Lua::Table(fields) => Value::Object(
+                fields
+                    .iter()
+                    .filter_map(|(key, v)| {
+                        let key = match key.as_ref()? {
+                            Key::Name(name) => name.to_string(),
+                            Key::Int(i) => i.to_string(),
+                        };
+                        Some((key, to_json(v)))
+                    })
+                    .collect(),
+            ),
+        }
+    }
+    let inbox = parse_inbox(&fs::read(target).ok()?).ok()?;
+    to_json(&inbox)
+        .get("raids")?
+        .as_array()?
+        .iter()
+        .map(|raid| {
+            Some(RaidData {
+                snapshot: raid.get("snapshot")?.clone(),
+                catchup: raid.get("catchup").cloned(),
+            })
+        })
+        .collect()
+}
+
 /// The inbox without its `written` time and each raid's `generated` times.
 fn without_times(inbox: Lua) -> Lua {
     let named = |key: &Option<Key>, name| *key == Some(Key::Name(name));

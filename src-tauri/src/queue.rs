@@ -219,8 +219,6 @@ impl Queue {
 
     /// Whether this helper voided the award `key` since it started (by a void, or by
     /// replacing it) and the site took it.
-    // Read by the reload rule: https://github.com/robpaolella/bureaucracy-forever-helper/issues/141
-    #[allow(dead_code)]
     pub fn voided_here(&self, key: &str) -> bool {
         self.voided.contains(key)
     }
