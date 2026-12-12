@@ -183,21 +183,32 @@ impl Queue {
     /// Matching the whole operation, not just its `id`, keeps a reused id's other entry.
     /// Returns whether it was waiting.
     pub fn remove_acknowledged(&mut self, op: &Value, ack: &Ack) -> Result<bool, QueueError> {
-        let removed = self.remove_with(op, &mut |_| Ok(()))?;
-        if removed {
+        self.remove_acknowledged_with(op, ack, &mut |_| Ok(()))
+    }
+
+    fn remove_acknowledged_with(
+        &mut self,
+        op: &Value,
+        ack: &Ack,
+        at: &mut AtStep,
+    ) -> Result<bool, QueueError> {
+        let was_waiting = self.operations()?.contains(op);
+        let result = self.remove_with(op, at);
+        // A failure after the new file was swapped in still removed the entry.
+        let removed = was_waiting && self.operations().is_ok_and(|ops| !ops.contains(op));
+        if removed && !matches!(ack, Ack::Rejected { .. }) {
+            if let (Some("void" | "replace"), Some(key)) = (op["type"].as_str(), op["key"].as_str())
+            {
+                self.voided.insert(key.to_string());
+            }
+        }
+        if result.is_ok() && removed {
             if self.recent.len() >= self.keep {
                 self.recent.pop_front();
             }
             self.recent.push_back((op.clone(), ack.clone()));
-            if !matches!(ack, Ack::Rejected { .. })
-                && matches!(op["type"].as_str(), Some("void" | "replace"))
-            {
-                if let Some(key) = op["key"].as_str() {
-                    self.voided.insert(key.to_string());
-                }
-            }
         }
-        Ok(removed)
+        result
     }
 
     /// Remembers only the latest `n` acknowledgements, so tests can make one be forgotten.

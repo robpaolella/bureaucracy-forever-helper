@@ -625,3 +625,30 @@ fn every_voided_key_is_kept_past_the_recent_acknowledgements_and_a_reload() {
         assert!(queue.voided_here(&format!("aw-{n:08}")));
     }
 }
+
+#[test]
+fn a_void_removed_before_a_failed_flush_is_still_recorded() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+    queue.add(void.clone()).unwrap();
+    let mut at = |s: Step| match s {
+        Step::Swapped => Err(io::Error::other("flush failed")),
+        _ => Ok(()),
+    };
+    let err = queue
+        .remove_acknowledged_with(&void, &Ack::Recorded, &mut at)
+        .unwrap_err();
+    assert!(matches!(err, QueueError::Io(_)), "{err:?}");
+    assert!(ids(&queue).is_empty());
+    assert!(queue.voided_here("aw-1111aaaa"));
+}
+
+#[test]
+fn a_void_that_was_not_waiting_is_not_recorded() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+    assert!(!queue.remove_acknowledged(&void, &Ack::Recorded).unwrap());
+    assert!(!queue.voided_here("aw-1111aaaa"));
+}
