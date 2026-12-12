@@ -264,6 +264,29 @@ fn an_unknown_key_beside_the_lists_is_refused_and_the_old_file_kept() {
 }
 
 #[test]
+fn a_snapshot_with_officers_and_classes_is_written_and_read_back() {
+    let mut s = worked_example();
+    s["officers"] = json!(["Ana Vale", "Bo Marsh"]);
+    s["reserves"]["16805"][0]["class"] = json!("paladin");
+    s["roster"] =
+        json!([{ "user": "u_bo", "char": "Bo Marsh", "role": "tank", "class": "warrior" }]);
+    s["standby"] =
+        json!([{ "user": "u_dee", "char": "Dee Holt", "role": "dps", "class": "rogue" }]);
+    let text = String::from_utf8(render_one(s).unwrap()).unwrap();
+    assert!(text.contains("officers={\"Ana Vale\",\"Bo Marsh\"}"));
+    assert!(text.contains("class=\"paladin\""));
+    assert!(text.contains("class=\"warrior\""));
+    assert!(text.contains("class=\"rogue\""));
+}
+
+#[test]
+fn a_snapshot_without_officers_and_classes_is_written_as_before() {
+    let text = String::from_utf8(render_one(worked_example()).unwrap()).unwrap();
+    assert!(!text.contains("officers"));
+    assert!(!text.contains("class"));
+}
+
+#[test]
 fn unknown_keys_are_refused() {
     let mut s = worked_example();
     s["note"] = json!("x");
