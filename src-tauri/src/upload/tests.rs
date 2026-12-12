@@ -1018,3 +1018,42 @@ fn two_different_awards_sharing_an_id_are_each_named_once() {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn an_acknowledged_award_does_not_clear_the_wait_of_another_sharing_its_id() {
+    let first = award("aw-1111aaaa", "staging");
+    let mut second = award("aw-1111aaaa", "staging");
+    second["item"] = json!(1);
+    let (mut queue, _) = queue_with(&[first, second]);
+    let site = FakeSite::default();
+    site.then(Script::Answer(
+        200,
+        None,
+        json!({ "results": [
+            { "id": "aw-1111aaaa", "status": "rejected", "code": "item-lookup-failed" },
+            { "id": "aw-1111aaaa", "status": "recorded" },
+        ] }),
+    ));
+    let mut up = Uploader::new();
+    let start = Instant::now();
+    up.pass(&mut queue, &site, Site::Staging, &key(KEY), start);
+    // The recorded one left; the other waits out its back-off instead of going at once.
+    assert_eq!(queue.operations().unwrap().len(), 1);
+    assert_eq!(site.requests(), 1);
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + Duration::from_secs(1),
+    );
+    assert_eq!(site.requests(), 1);
+    up.pass(
+        &mut queue,
+        &site,
+        Site::Staging,
+        &key(KEY),
+        start + PENDING.0,
+    );
+    assert_eq!(site.requests(), 2);
+}

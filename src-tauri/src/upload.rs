@@ -148,7 +148,8 @@ pub struct Uploader {
     /// operation (the queue allows two different ones to share an id), so a retry that
     /// fails again doesn't add them back.
     lookup_told: HashSet<String>,
-    /// Operations the site answered `pending`, by id: failures in a row and when to retry.
+    /// Operations the site answered `pending`, by the whole operation (two different ones can
+    /// share an id): failures in a row and when to retry.
     pending: HashMap<String, (u32, Instant)>,
     /// No request before this.
     not_before: Option<Instant>,
@@ -260,7 +261,10 @@ impl Uploader {
         self.other_site = ops.iter().filter(|op| !belongs_to(op, site)).count();
         for op in ops {
             let id = op["id"].as_str().unwrap_or_default();
-            let waiting = self.pending.get(id).is_some_and(|(_, at)| *at > now);
+            let waiting = self
+                .pending
+                .get(&op.to_string())
+                .is_some_and(|(_, at)| *at > now);
             if waiting || self.too_large.contains(id) || !belongs_to(op, site) {
                 continue;
             }
@@ -343,9 +347,9 @@ impl Uploader {
                 {
                     self.refuse(op, LOOKUP_FAILED);
                 }
-                let tries = self.pending.get(id).map_or(0, |(n, _)| n + 1);
+                let tries = self.pending.get(&op.to_string()).map_or(0, |(n, _)| n + 1);
                 self.pending
-                    .insert(id.to_string(), (tries, now + doubled(PENDING, tries)));
+                    .insert(op.to_string(), (tries, now + doubled(PENDING, tries)));
                 continue;
             };
             if let Err(e) = queue.remove_acknowledged(op, &ack) {
@@ -353,7 +357,7 @@ impl Uploader {
                 self.not_before = Some(now + RETRY.0);
                 return Some(self.halt(damaged(e)));
             }
-            self.pending.remove(id);
+            self.pending.remove(&op.to_string());
             self.lookup_told.remove(&op.to_string());
             if let Ack::Rejected { code } = ack {
                 self.refuse(op, &code);
