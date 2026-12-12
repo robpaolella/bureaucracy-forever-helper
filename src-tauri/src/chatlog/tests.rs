@@ -119,7 +119,10 @@ fn loot_council_award_and_replacement() {
     assert!(operation.get("roll").is_none());
 
     let line = chat(&format!("Correction: {LINK} goes to Mung Biss (loot council), not Zoé Brûlé <BF1;R;SA0001;rp-3n7b5x0c;aw-9d2f6h1j;aw-6k1m4v8z;16805;ifron;LOOT_COUNCIL;;Mung Biss>"));
-    assert!(matches!(parse(&line), LineResult::Operation(Operation::Replace(_))));
+    assert!(matches!(
+        parse(&line),
+        LineResult::Operation(Operation::Replace(_))
+    ));
 }
 
 #[test]
