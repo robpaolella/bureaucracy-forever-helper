@@ -376,6 +376,7 @@ fn a_failed_write_changes_nothing_and_leaves_no_temp_file() {
         state: Ok(vec![award("aw-1111aaaa")]),
         unconfirmed: false,
         recent: VecDeque::new(),
+        voided: HashSet::new(),
         keep: RECENT,
     };
     let err = queue.add(award("aw-2222aaaa")).unwrap_err();
@@ -539,4 +540,115 @@ fn an_unreadable_file_is_damaged_until_it_is_fixed() {
     assert_eq!(queue.damage(), None);
     assert_eq!(ids(&queue), ["aw-1111aaaa"]);
     assert_eq!(queue.add(award("aw-2222aaaa")).unwrap(), Added::Queued);
+}
+
+fn void_op(id: &str, key: &str) -> Value {
+    json!({ "type": "void", "id": id, "formatVersion": 1, "raid": "cm9xr2k4a0001",
+        "env": "staging", "key": key, "at": 1792001260 })
+}
+
+fn replace_op(id: &str, key: &str, new_id: &str) -> Value {
+    json!({ "type": "replace", "id": id, "formatVersion": 1, "raid": "cm9xr2k4a0001",
+        "env": "staging", "key": key, "at": 1792001300, "award": award(new_id) })
+}
+
+#[test]
+fn a_void_or_replace_the_site_took_is_recorded_by_the_original_award_key() {
+    for (n, ack) in [Ack::Recorded, Ack::Replayed, Ack::Voided]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = scratch_dir();
+        let mut queue = Queue::open(dir.join(FILE_NAME));
+        let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+        let replace = replace_op("rp-9c4v6t0e", "aw-2222aaaa", "aw-3333aaaa");
+        queue.add(void.clone()).unwrap();
+        queue.add(replace.clone()).unwrap();
+        assert!(
+            !queue.voided_here("aw-1111aaaa"),
+            "still waiting, round {n}"
+        );
+        queue.remove_acknowledged(&void, &ack).unwrap();
+        queue.remove_acknowledged(&replace, &ack).unwrap();
+        assert!(queue.voided_here("aw-1111aaaa"));
+        assert!(queue.voided_here("aw-2222aaaa"));
+        assert!(
+            !queue.voided_here("aw-3333aaaa"),
+            "the new award isn't voided"
+        );
+    }
+}
+
+#[test]
+fn a_rejected_void_an_award_and_an_unknown_key_are_not_recorded() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+    let replace = replace_op("rp-9c4v6t0e", "aw-2222aaaa", "aw-3333aaaa");
+    let refused = Ack::Rejected {
+        code: "unknown-award".into(),
+    };
+    queue.add(void.clone()).unwrap();
+    queue.add(replace.clone()).unwrap();
+    queue.add(award("aw-4444aaaa")).unwrap();
+    queue.remove_acknowledged(&void, &refused).unwrap();
+    queue.remove_acknowledged(&replace, &refused).unwrap();
+    queue
+        .remove_acknowledged(&award("aw-4444aaaa"), &Ack::Recorded)
+        .unwrap();
+    for key in [
+        "aw-1111aaaa",
+        "aw-2222aaaa",
+        "aw-3333aaaa",
+        "aw-4444aaaa",
+        "aw-5555aaaa",
+    ] {
+        assert!(!queue.voided_here(key), "{key}");
+    }
+}
+
+#[test]
+fn every_voided_key_is_kept_past_the_recent_acknowledgements_and_a_reload() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    queue.keep_only(2);
+    let voids: Vec<Value> = (0..5)
+        .map(|n| void_op(&format!("vd-{n:08}"), &format!("aw-{n:08}")))
+        .collect();
+    for op in &voids {
+        queue.add(op.clone()).unwrap();
+        queue.remove_acknowledged(op, &Ack::Recorded).unwrap();
+    }
+    assert_eq!(queue.acknowledgement(&voids[0]), None);
+    queue.reload();
+    for n in 0..5 {
+        assert!(queue.voided_here(&format!("aw-{n:08}")));
+    }
+}
+
+#[test]
+fn a_void_removed_before_a_failed_flush_is_still_recorded() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+    queue.add(void.clone()).unwrap();
+    let mut at = |s: Step| match s {
+        Step::Swapped => Err(io::Error::other("flush failed")),
+        _ => Ok(()),
+    };
+    let err = queue
+        .remove_acknowledged_with(&void, &Ack::Recorded, &mut at)
+        .unwrap_err();
+    assert!(matches!(err, QueueError::Io(_)), "{err:?}");
+    assert!(ids(&queue).is_empty());
+    assert!(queue.voided_here("aw-1111aaaa"));
+}
+
+#[test]
+fn a_void_that_was_not_waiting_is_not_recorded() {
+    let dir = scratch_dir();
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    let void = void_op("vd-5b2n8c1w", "aw-1111aaaa");
+    assert!(!queue.remove_acknowledged(&void, &Ack::Recorded).unwrap());
+    assert!(!queue.voided_here("aw-1111aaaa"));
 }

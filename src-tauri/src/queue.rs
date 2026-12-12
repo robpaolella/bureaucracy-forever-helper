@@ -13,7 +13,7 @@
 //! One `Queue` owns its file; writers in the app share it behind a lock.
 
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -131,6 +131,10 @@ pub struct Queue {
     recent: VecDeque<(Value, Ack)>,
     /// How many acknowledgements `recent` keeps.
     keep: usize,
+    /// The keys of the awards this helper voided since it started, from every `void` and
+    /// every `replace`'s original award, however the operation reached the queue. Never
+    /// trimmed, kept through `reload`, and in memory only.
+    voided: HashSet<String>,
 }
 
 impl Queue {
@@ -145,6 +149,7 @@ impl Queue {
             unconfirmed: false,
             recent: VecDeque::new(),
             keep: RECENT,
+            voided: HashSet::new(),
         }
     }
 
@@ -178,20 +183,46 @@ impl Queue {
     /// Matching the whole operation, not just its `id`, keeps a reused id's other entry.
     /// Returns whether it was waiting.
     pub fn remove_acknowledged(&mut self, op: &Value, ack: &Ack) -> Result<bool, QueueError> {
-        let removed = self.remove_with(op, &mut |_| Ok(()))?;
-        if removed {
+        self.remove_acknowledged_with(op, ack, &mut |_| Ok(()))
+    }
+
+    fn remove_acknowledged_with(
+        &mut self,
+        op: &Value,
+        ack: &Ack,
+        at: &mut AtStep,
+    ) -> Result<bool, QueueError> {
+        let was_waiting = self.operations()?.contains(op);
+        let result = self.remove_with(op, at);
+        // A failure after the new file was swapped in still removed the entry.
+        let removed = was_waiting && self.operations().is_ok_and(|ops| !ops.contains(op));
+        if removed && !matches!(ack, Ack::Rejected { .. }) {
+            if let (Some("void" | "replace"), Some(key)) = (op["type"].as_str(), op["key"].as_str())
+            {
+                self.voided.insert(key.to_string());
+            }
+        }
+        if result.is_ok() && removed {
             if self.recent.len() >= self.keep {
                 self.recent.pop_front();
             }
             self.recent.push_back((op.clone(), ack.clone()));
         }
-        Ok(removed)
+        result
     }
 
     /// Remembers only the latest `n` acknowledgements, so tests can make one be forgotten.
     #[cfg(test)]
     pub(crate) fn keep_only(&mut self, n: usize) {
         self.keep = n;
+    }
+
+    /// Whether this helper voided the award `key` since it started (by a void, or by
+    /// replacing it) and the site took it.
+    // Read by the reload rule: https://github.com/robpaolella/bureaucracy-forever-helper/issues/141
+    #[allow(dead_code)]
+    pub fn voided_here(&self, key: &str) -> bool {
+        self.voided.contains(key)
     }
 
     /// How the site acknowledged `op`, if it was removed lately.

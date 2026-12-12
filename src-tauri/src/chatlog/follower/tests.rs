@@ -794,3 +794,18 @@ fn an_ignored_line_says_why() {
         json!({ "kind": "ignored", "reason": "unknownRaid" })
     );
 }
+
+#[test]
+fn voids_and_replacements_from_the_chat_log_are_recorded_once_acknowledged() {
+    let mut rig = Rig::new();
+    rig.pass();
+    rig.append(&undo("vd-2s9t4w7y", "aw-9d2f6h1j"));
+    rig.append(&replacement("rp-3n7b5x0c", "aw-7e1c5q3r", "aw-6k1m4v8z"));
+    rig.pass();
+    assert!(!rig.queue.lock().unwrap().voided_here("aw-9d2f6h1j"));
+    rig.acknowledge_all();
+    let queue = rig.queue.lock().unwrap();
+    assert!(queue.voided_here("aw-9d2f6h1j"));
+    assert!(queue.voided_here("aw-7e1c5q3r"));
+    assert!(!queue.voided_here("aw-6k1m4v8z"));
+}
