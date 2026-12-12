@@ -314,6 +314,7 @@ fn a_refused_record_is_reported_once_and_the_rest_still_goes() {
     assert_eq!(site.stored_ids(), ["aw-1111aaaa", "aw-3333aaaa"]);
     assert!(ids(&queue).is_empty(), "a rejection is an acknowledgement");
     let refused = Refused {
+        seq: 0,
         id: "rp-2222aaaa".into(),
         item: Some(16805),
         character: Some("Ana Vale".into()),
@@ -326,7 +327,7 @@ fn a_refused_record_is_reported_once_and_the_rest_still_goes() {
             other_site: 0,
         }
     );
-    up.clear_refused(&["rp-2222aaaa".to_string()]);
+    up.clear_refused(&[0]);
     assert_eq!(up.status(), SyncStatus::Idle { other_site: 0 });
     // Cleared for good: a pass with nothing new doesn't bring it back.
     up.pass(&mut queue, &site, Site::Staging, &key(KEY), now + IDLE * 2);
@@ -334,7 +335,7 @@ fn a_refused_record_is_reported_once_and_the_rest_still_goes() {
 }
 
 #[test]
-fn clearing_by_ids_leaves_a_refusal_the_window_has_not_shown() {
+fn clearing_by_number_leaves_a_refusal_the_window_has_not_shown() {
     let (mut queue, _) = queue_with(&[
         award("aw-1111aaaa", "staging"),
         award("aw-3333aaaa", "staging"),
@@ -349,7 +350,7 @@ fn clearing_by_ids_leaves_a_refusal_the_window_has_not_shown() {
     let mut up = Uploader::new();
     up.pass(&mut queue, &site, Site::Staging, &key(KEY), Instant::now());
     // The window showed only the first when it asked for it to be cleared.
-    up.clear_refused(&["aw-1111aaaa".to_string()]);
+    up.clear_refused(&[0]);
     match up.status() {
         SyncStatus::Refused { records, .. } => {
             let ids: Vec<_> = records.iter().map(|r| r.id.as_str()).collect();
@@ -357,7 +358,7 @@ fn clearing_by_ids_leaves_a_refusal_the_window_has_not_shown() {
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
-    up.clear_refused(&["aw-3333aaaa".to_string()]);
+    up.clear_refused(&[1]);
     assert_eq!(up.status(), SyncStatus::Idle { other_site: 0 });
 }
 
@@ -929,7 +930,7 @@ fn an_award_the_site_could_not_check_stays_queued_is_named_once_and_is_sent_agai
     assert_eq!(named(&up).len(), 1);
 
     // Once the window has shown and cleared it, another failed try doesn't bring it back.
-    up.clear_refused(&["aw-1111aaaa".to_string()]);
+    up.clear_refused(&[0]);
     assert_eq!(up.status(), SyncStatus::Idle { other_site: 0 });
     up.pass(
         &mut queue,
@@ -974,7 +975,7 @@ fn an_award_refused_another_way_after_a_failed_check_is_shown_as_usual() {
     let mut up = Uploader::new();
     let start = Instant::now();
     up.pass(&mut queue, &site, Site::Staging, &key(KEY), start);
-    up.clear_refused(&["aw-1111aaaa".to_string()]);
+    up.clear_refused(&[0]);
     site.lookup_failed.borrow_mut().clear();
     site.reject
         .insert("aw-1111aaaa".into(), "item-not-forever".into());
@@ -1076,4 +1077,29 @@ fn a_void_the_uploader_sent_is_recorded_unless_refused_or_pending() {
     assert!(queue.voided_here("aw-1111aaaa"));
     assert!(!queue.voided_here("aw-2222aaaa"));
     assert!(!queue.voided_here("aw-3333aaaa"));
+}
+
+#[test]
+fn clearing_one_refusal_leaves_another_that_shares_its_id() {
+    let first = award("aw-1111aaaa", "staging");
+    let mut second = award("aw-1111aaaa", "staging");
+    second["item"] = json!(1);
+    let (mut queue, _) = queue_with(&[first, second]);
+    let site = FakeSite::default();
+    site.lookup_failed.borrow_mut().insert("aw-1111aaaa".into());
+    let mut up = Uploader::new();
+    up.pass(&mut queue, &site, Site::Staging, &key(KEY), Instant::now());
+    let seqs = |up: &Uploader| match up.status() {
+        SyncStatus::Refused { records, .. } => records.iter().map(|r| (r.seq, r.item)).collect(),
+        _ => Vec::new(),
+    };
+    let both = seqs(&up);
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].0, both[1].0);
+    // The window showed only the first when it asked for it to be cleared.
+    up.clear_refused(&[both[0].0]);
+    assert_eq!(seqs(&up), [both[1]]);
+    // A number is never reused: a later refusal can't be cleared by the old one.
+    up.clear_refused(&[both[0].0]);
+    assert_eq!(seqs(&up), [both[1]]);
 }

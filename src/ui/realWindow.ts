@@ -708,21 +708,21 @@ export async function startWindow(
   // as one system notice. A saved key that can't be checked at startup shows as offline.
   const heard: Told = { refused: new Set() };
   let startupOffline = false;
-  // Refused records the window has displayed, by id. They clear once the officer opens the
+  // Refused records the window has displayed, by `seq` (ids can repeat). They clear once the officer opens the
   // loot log or the window is closed; the Activity line stays. One that arrives while the
   // window is hidden is only counted as displayed when it is next shown.
-  const displayed = new Set<string>();
+  const displayed = new Set<number>();
   let windowShown = true;
   const showing = () => windowShown;
   const markDisplayed = () => {
-    if (sync?.kind === "refused" && showing()) sync.records.forEach((r) => displayed.add(r.id));
+    if (sync?.kind === "refused" && showing()) sync.records.forEach((r) => displayed.add(r.seq));
   };
   function clearShown(): void {
     if (displayed.size === 0) return;
-    const ids = [...displayed];
+    const seqs = [...displayed];
     displayed.clear();
-    // A failed clear keeps the ids, so the next click or close tries again.
-    bridge.clearRefused(ids).catch(() => ids.forEach((id) => displayed.add(id)));
+    // A failed clear keeps the numbers, so the next click or close tries again.
+    bridge.clearRefused(seqs).catch(() => seqs.forEach((seq) => displayed.add(seq)));
   }
   // The app says when it shows or hides the window (the webview's own events differ by system).
   // A start at login leaves it hidden, so it is asked first; an event that lands first is newer.

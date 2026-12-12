@@ -63,6 +63,9 @@ impl Uplink for SiteClient {
 /// A record kept out of the upload, for the window to name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Refused {
+    /// Names this record alone, for clearing it: two different awards can share an `id`.
+    /// Assigned in the order records are refused, and never reused.
+    pub seq: u64,
     pub id: String,
     /// The game item id and character, when the record is an award or a replacement.
     pub item: Option<i64>,
@@ -142,6 +145,8 @@ pub struct Uploader {
     status: StatusWatch,
     /// Records refused since the window last cleared them.
     refused: Vec<Refused>,
+    /// The `seq` the next refused record gets.
+    next_seq: u64,
     /// Records too big to send, by id; they stay in the list.
     too_large: HashSet<String>,
     /// Awards already named in the refused list as `item-lookup-failed`, by the whole
@@ -189,10 +194,10 @@ impl Uploader {
         self.batch_limit = None;
     }
 
-    /// Forgets the refused records the window has shown, by id. One that was refused after
-    /// the window last looked stays, and keeps the status amber.
-    pub fn clear_refused(&mut self, shown: &[String]) {
-        self.refused.retain(|r| !shown.contains(&r.id));
+    /// Forgets the refused records the window has shown, by `seq`. One that was refused after
+    /// the window last looked stays, and keeps the status amber, even if it shares an id.
+    pub fn clear_refused(&mut self, shown: &[u64]) {
+        self.refused.retain(|r| !shown.contains(&r.seq));
         if matches!(self.status(), SyncStatus::Refused { .. }) {
             self.status.set(self.settled());
         }
@@ -397,7 +402,10 @@ impl Uploader {
         } else {
             op
         };
+        let seq = self.next_seq;
+        self.next_seq += 1;
         self.refused.push(Refused {
+            seq,
             id,
             item: award["item"].as_i64(),
             character: award["char"].as_str().map(str::to_string),

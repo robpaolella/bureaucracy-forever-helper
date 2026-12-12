@@ -323,10 +323,10 @@ pub fn get_sync_status(runner: tauri::State<'_, Runner>) -> SyncStatus {
     runner.status()
 }
 
-/// The window has shown these refused records (by id); they stop counting in the status.
+/// The window has shown these refused records (by `seq`); they stop counting in the status.
 #[tauri::command]
-pub fn clear_refused(runner: tauri::State<'_, Runner>, ids: Vec<String>) {
-    runner.clear_refused(ids);
+pub fn clear_refused(runner: tauri::State<'_, Runner>, seqs: Vec<u64>) {
+    runner.clear_refused(seqs);
 }
 
 /// The upcoming raids and how the list stands now; each later change comes as a `raids` event.

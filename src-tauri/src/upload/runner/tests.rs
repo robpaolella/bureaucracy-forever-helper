@@ -107,9 +107,17 @@ impl Uplink for FakeSite {
             .iter()
             .map(|op| op["id"].as_str().unwrap().to_string())
             .collect();
-        let results: Vec<Value> = ids
+        // An operation marked `refuse` is rejected, the way the site refuses a bad award.
+        let results: Vec<Value> = body["operations"]
+            .as_array()
+            .unwrap()
             .iter()
-            .map(|id| json!({ "id": id, "status": "recorded" }))
+            .map(|op| match op["refuse"].is_null() {
+                true => json!({ "id": op["id"], "status": "recorded" }),
+                false => {
+                    json!({ "id": op["id"], "status": "rejected", "code": "unknown-character" })
+                }
+            })
             .collect();
         self.uploads.lock().unwrap().push((site, key.clone(), ids));
         Ok(UploadReply {
@@ -352,6 +360,41 @@ fn refused_ids(status: SyncStatus) -> Vec<String> {
 }
 
 #[test]
+fn clearing_through_the_runner_by_number_leaves_a_same_id_refusal_since() {
+    let store = FakeStore::default();
+    store.put(Site::Staging, STAGING_KEY);
+    let mut refused = award("dup", "staging");
+    refused["refuse"] = Value::Bool(true);
+    let app = App::start(store, &[refused.clone()]);
+    assert_eq!(set_staging(&app.engine, true), ChangeOutcome::Done);
+    app.runner.restart();
+    until_refused(&app);
+    let seqs = |status: SyncStatus| match status {
+        SyncStatus::Refused { records, .. } => records.into_iter().map(|r| r.seq).collect(),
+        _ => Vec::new(),
+    };
+    let first = seqs(app.runner.status());
+    assert_eq!(first.len(), 1);
+    // A different award with the same id is refused after the window showed the first.
+    let mut other = refused;
+    other["item"] = Value::from(1);
+    app.add(other);
+    app.runner.restart();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seqs(app.runner.status()).len() < 2 {
+        assert!(Instant::now() < deadline, "still {:?}", app.runner.status());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.runner.clear_refused(first.clone());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seqs(app.runner.status()).len() != 1 {
+        assert!(Instant::now() < deadline, "still {:?}", app.runner.status());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!seqs(app.runner.status()).contains(&first[0]));
+}
+
+#[test]
 fn refusals_the_window_shows_are_cleared_and_a_later_one_shows_again() {
     let store = FakeStore::default();
     store.put(Site::Staging, STAGING_KEY);
@@ -360,7 +403,7 @@ fn refusals_the_window_shows_are_cleared_and_a_later_one_shows_again() {
     app.runner.restart();
     until_refused(&app);
     assert_eq!(refused_ids(app.runner.status()), [id("big1")]);
-    app.runner.clear_refused(vec![id("big1")]);
+    app.runner.clear_refused(vec![0]);
     app.until(SyncStatus::Idle { other_site: 0 });
     // A refusal after the clearing shows on its own.
     app.add(too_big("big2"));
