@@ -2,12 +2,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { Bridge, CheckOutcome, ChatEvent, FolderOutcome, KeyOutcome, Raid, RaidChoice, RaidsView, ReservesView, SyncStatus } from "../bridge";
+import type { Bridge, CheckOutcome, ChatEvent, FolderOutcome, KeyOutcome, Raid, RaidChoice, RaidsView, ReloadReason, ReservesView, SyncStatus } from "../bridge";
 import { createStore } from "../state";
 import { mountApp, type AppState } from "./app";
 import { trayStatusOf } from "./tray";
 import { formatTime, guildTime, zoneName } from "./activity";
-import { applyFolderDone, applyRaids, initialState, reservesRow, startWindow, withFolder } from "./realWindow";
+import { applyFolderDone, applyRaids, initialState, reservesRow, startWindow, whatChanged, withFolder } from "./realWindow";
 
 const accepted: KeyOutcome = {
   kind: "accepted",
@@ -422,8 +422,8 @@ describe("reserves in the window", () => {
   const inGame = (...raids: string[]): ReservesView => ({
     state: { kind: "inGame", raids }, changes: 1, first: true, problem: null,
   });
-  const reload = (changed: string[], changes = 2): ReservesView => ({
-    state: { kind: "reload", raids: ["Molten Core", "Blackwing Lair"], changed }, changes, first: false, problem: null,
+  const reload = (changed: string[], changes = 2, reasons: ReloadReason[] = changed.map((raid) => ({ raid, kind: "afterLock", count: 1 }))): ReservesView => ({
+    state: { kind: "reload", raids: ["Molten Core", "Blackwing Lair"], changed, reasons }, changes, first: false, problem: null,
   });
   const row = (root: HTMLElement) => root.querySelectorAll(".chain li")[3] as HTMLElement;
   const headline = (root: HTMLElement) => root.querySelector(".status")!;
@@ -478,14 +478,41 @@ describe("reserves in the window", () => {
     expect(row(root).querySelector(".detail")?.textContent).toBe("Molten Core changed");
     expect(row(root).className).toContain("link-open");
     expect(row(root).querySelector(".msg")?.textContent).toBe(
-      "Reserves for Molten Core changed. Type /reload in game to load them.",
+      "Reserves for Molten Core changed after the lock. Type /reload in game to load them.",
     );
     expect(store.get().status).toEqual({ tone: "warn", word: "Needs you", title: "Type /reload in game" });
     expect(store.get().activity[0]).toMatchObject({
       tone: "warn", kind: "Reserves changed", text: "for Molten Core. Type /reload in game.",
     });
     expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith({ headline: "Type /reload in game", detail: "Reserves for Molten Core are ready." });
+    expect(notify).toHaveBeenCalledWith({ headline: "Type /reload in game", detail: "Reserves for Molten Core changed after the lock." });
+  });
+
+  it("names each raid and kind of change in the row and the notice, in the order they arrived", async () => {
+    const { root, notify, pushReserves } = await connectedWindow();
+    pushReserves(
+      reload(["Blackwing Lair", "Molten Core"], 2, [
+        { raid: "Blackwing Lair", kind: "handAward", count: 2 },
+        { raid: "Molten Core", kind: "void", count: 1 },
+        { raid: "Molten Core", kind: "reserves", count: 1 },
+        { raid: "Onyxia's Lair", kind: "newRaid", count: 1 },
+      ]),
+    );
+    const sentence =
+      "2 hand awards were added to Blackwing Lair, an award in Molten Core was voided, reserves for Molten Core changed, and Onyxia's Lair was added.";
+    expect(row(root).querySelector(".detail")?.textContent).toBe("Blackwing Lair and Molten Core changed");
+    expect(row(root).querySelector(".msg")?.textContent).toBe(`${sentence} Type /reload in game to load them.`);
+    expect(notify).toHaveBeenCalledWith({ headline: "Type /reload in game", detail: sentence });
+  });
+
+  it("words one hand award, several voids and a change before the lock was known", () => {
+    expect(whatChanged(["Molten Core"], [{ raid: "Molten Core", kind: "handAward", count: 1 }])).toBe(
+      "A hand award was added to Molten Core.",
+    );
+    expect(whatChanged(["Molten Core"], [{ raid: "Molten Core", kind: "void", count: 3 }])).toBe(
+      "3 awards in Molten Core were voided.",
+    );
+    expect(whatChanged(["Molten Core"], [])).toBe("Reserves for Molten Core changed.");
   });
 
   it("tells the tray amber through the window status, and green again once the game reloaded", async () => {

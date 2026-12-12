@@ -88,6 +88,7 @@ pub fn run() {
             // The game saving its variables (at `/reload`) tells it the officer reloaded.
             let (handle, remembered) = (app.handle().clone(), Arc::clone(&folders));
             let running_in = Arc::clone(&folders);
+            let sent = Arc::clone(&queue);
             let reserves = Reserves::start(
                 engine.clone(),
                 Inputs {
@@ -105,6 +106,12 @@ pub fn run() {
                             game_running::check(std::path::Path::new(&install.version_folder))
                         }
                         _ => game_running::GameStatus::Unknown,
+                    },
+                    // A void this helper sent asks for no reload (ADDON-SPEC 7.3).
+                    voided_here: move |key: &str| {
+                        sent.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .voided_here(key)
                     },
                     timing: reserves::Timing::default(),
                 },
