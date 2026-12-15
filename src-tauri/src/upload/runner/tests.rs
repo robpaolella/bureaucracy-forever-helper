@@ -2,6 +2,7 @@ use super::*;
 use crate::commands::{remove_key, set_staging, ChangeOutcome};
 use crate::key::{KeyEngine, SiteClient, StoreAction, StoreError, StoreProblem};
 use crate::queue::FILE_NAME;
+use crate::upload::Refused;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -112,10 +113,13 @@ impl Uplink for FakeSite {
             .as_array()
             .unwrap()
             .iter()
-            .map(|op| match op["refuse"].is_null() {
-                true => json!({ "id": op["id"], "status": "recorded" }),
-                false => {
+            .map(|op| {
+                if !op["refuse"].is_null() {
                     json!({ "id": op["id"], "status": "rejected", "code": "unknown-character" })
+                } else if !op["pending"].is_null() {
+                    json!({ "id": op["id"], "status": "pending" })
+                } else {
+                    json!({ "id": op["id"], "status": "recorded" })
                 }
             })
             .collect();
@@ -530,6 +534,73 @@ fn stopping_while_a_request_is_out_keeps_its_record_for_next_time() {
         vec![sent(KEY, Site::Production, &["a1"])]
     );
     assert_eq!(queue.lock().unwrap().operations().unwrap().len(), 1);
+}
+
+#[test]
+fn rejected_and_pending_answers_call_the_problem_hook_without_changing_sync_status_flow() {
+    let dir = scratch_dir();
+    let store = FakeStore::default();
+    store.put(Site::Production, KEY);
+    let engine = Engine::new(KeyEngine::open(
+        dir.join("settings.json"),
+        store,
+        SiteClient::default(),
+    ));
+    let mut rejected = award("rejected", "production");
+    rejected["refuse"] = Value::Bool(true);
+    let mut pending = award("pending", "production");
+    pending["pending"] = Value::Bool(true);
+    let mut queue = Queue::open(dir.join(FILE_NAME));
+    queue.add(rejected).unwrap();
+    queue.add(pending).unwrap();
+    let queue = Arc::new(Mutex::new(queue));
+    let site = FakeSite::default();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let problems = Arc::new(AtomicUsize::new(0));
+    let runner = Runner::start_with_result(
+        engine,
+        queue,
+        site,
+        {
+            let heard = Arc::clone(&heard);
+            move |status| heard.lock().unwrap().push(status.clone())
+        },
+        {
+            let problems = Arc::clone(&problems);
+            move || {
+                problems.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while problems.load(Ordering::SeqCst) != 2 {
+        assert!(
+            Instant::now() < deadline,
+            "only {} callbacks",
+            problems.load(Ordering::SeqCst)
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        *heard.lock().unwrap(),
+        vec![
+            SyncStatus::Sending {
+                raid: "cm9xr2k4a0001".into(),
+            },
+            SyncStatus::Refused {
+                records: vec![Refused {
+                    seq: 0,
+                    id: id("rejected"),
+                    item: Some(16805),
+                    character: Some("Ana Vale".into()),
+                    code: "unknown-character".into(),
+                }],
+                other_site: 0,
+            },
+        ]
+    );
+    runner.stop();
+    runner.join();
 }
 
 #[test]

@@ -109,33 +109,56 @@ type Listener = Arc<dyn Fn(&SyncStatus) + Send + Sync>;
 
 /// Reads the uploader's status from anywhere, also while a pass is sending, and tells a
 /// listener each time it changes.
+#[derive(Default)]
+struct StatusState {
+    status: Option<SyncStatus>,
+    changed: Option<Listener>,
+    problem: Option<Arc<dyn Fn() + Send + Sync>>,
+}
 #[derive(Clone, Default)]
-pub struct StatusWatch(Arc<Mutex<(Option<SyncStatus>, Option<Listener>)>>);
+pub struct StatusWatch(Arc<Mutex<StatusState>>);
 
 impl StatusWatch {
     pub fn get(&self) -> SyncStatus {
         let watch = self.0.lock().unwrap_or_else(|e| e.into_inner());
         watch
-            .0
+            .status
             .clone()
             .unwrap_or(SyncStatus::Idle { other_site: 0 })
     }
 
     /// Calls `listener` with every new status from now on, replacing any earlier listener.
     pub fn on_change(&self, listener: impl Fn(&SyncStatus) + Send + Sync + 'static) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(Arc::new(listener));
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).changed = Some(Arc::new(listener));
     }
 
     fn set(&self, status: SyncStatus) {
         let mut watch = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if watch.0.as_ref() == Some(&status) {
+        if watch.status.as_ref() == Some(&status) {
             return;
         }
-        watch.0 = Some(status.clone());
-        let listener = watch.1.clone();
+        watch.status = Some(status.clone());
+        let listener = watch.changed.clone();
         drop(watch);
         if let Some(listener) = listener {
             listener(&status);
+        }
+    }
+
+    /// Calls `listener` whenever the site answers one upload as rejected or pending.
+    pub fn on_problem(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).problem = Some(Arc::new(listener));
+    }
+
+    fn problem(&self) {
+        let listener = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .problem
+            .clone();
+        if let Some(listener) = listener {
+            listener();
         }
     }
 }
@@ -345,6 +368,9 @@ impl Uploader {
             let ack = Ack::from_result(status, result["code"].as_str())
                 .filter(|_| result["id"].as_str() == Some(id));
             let Some(ack) = ack else {
+                if status == "rejected" || status == "pending" {
+                    self.status.problem();
+                }
                 if status == "rejected"
                     && result["code"].as_str() == Some(LOOKUP_FAILED)
                     && result["id"].as_str() == Some(id)
@@ -366,6 +392,7 @@ impl Uploader {
             self.lookup_told.remove(&op.to_string());
             if let Ack::Rejected { code } = ack {
                 self.refuse(op, &code);
+                self.status.problem();
             }
         }
         None

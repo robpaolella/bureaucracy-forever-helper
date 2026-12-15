@@ -116,6 +116,20 @@ impl Watcher {
         latest.values().cloned().collect()
     }
 
+    /// A cloneable reader for another long-running app component. It exposes only the
+    /// parsed latest readings, never the watcher's stop channel or threads.
+    pub fn latest_reader(&self) -> impl Fn() -> Vec<Reading> + Send + 'static {
+        let latest = Arc::clone(&self.latest);
+        move || {
+            latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .cloned()
+                .collect()
+        }
+    }
+
     /// Stops watching. Readings already made still reach the queue.
     pub fn stop(&self) {
         let _ = self.stop.send(());

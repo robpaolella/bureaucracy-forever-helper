@@ -1,6 +1,6 @@
 // The only place the front-end calls Tauri. Everything else takes a `Bridge`, so tests
 // can hand it a fake. The result shapes mirror `KeyOutcome` and `ChangeOutcome` in
-// src-tauri/src/commands.rs, `FolderOutcome` in src-tauri/src/game_folder.rs, `SyncStatus` in src-tauri/src/upload.rs, `ReservesView` in src-tauri/src/reserves.rs, `RaidChoice` in src-tauri/src/savedvars/choice.rs,
+// src-tauri/src/commands.rs, `FolderOutcome` in src-tauri/src/game_folder.rs, `SyncStatus` in src-tauri/src/upload.rs, `ReservesView` in src-tauri/src/reserves.rs, `ProblemsView` in src-tauri/src/problems.rs, `RaidChoice` in src-tauri/src/savedvars/choice.rs,
 // the update outcomes in src-tauri/src/updater.rs, the add-on update outcomes in
 // src-tauri/src/addon_update.rs, `LoginOutcome` in src-tauri/src/autostart.rs, `TrayStatus` and `Notice` in tray.rs and notify.rs, and
 // `ChatEvent` in src-tauri/src/chatlog/follower.rs.
@@ -164,6 +164,36 @@ export interface ReservesView {
 
 /** The event that carries each new reserves view (`RESERVES_EVENT` in reserves.rs). */
 const RESERVES_EVENT = "reserves";
+
+/** A refusal or waiting record from the site (`ProblemRecord` in problems.rs). */
+export interface ProblemRecord {
+  id: string;
+  kind: "refused" | "waiting";
+  at: number;
+  item: string | null;
+  character: string | null;
+  unnamed: boolean;
+  reason: string;
+  sender: string | null;
+  yours: boolean;
+}
+export interface ProblemsRaidView {
+  id: string;
+  name: string;
+  startsAt: number;
+  cancelled: boolean;
+  records: ProblemRecord[];
+}
+/** The site's problems list, kept stale when a retryable reading fails. */
+export interface ProblemsView {
+  raids: ProblemsRaidView[];
+  refusedCount: number;
+  waitingCount: number;
+  checkedAt: number | null;
+  staleAt: number | null;
+}
+/** The event that carries each new problems view (`PROBLEMS_EVENT` in problems/poller.rs). */
+const PROBLEMS_EVENT = "problems";
 
 /** How the raid was chosen, from the newest saved file (`RaidChoice` in savedvars/choice.rs).
  * Values are as the add-on saved them; `activeBy` is normally `none`, `chosen` or `off`. */
@@ -333,6 +363,8 @@ export interface Bridge {
   raids(): Promise<RaidsView>;
   /** How the reserves stand in the game now. */
   reserves(): Promise<ReservesView>;
+  /** The site's problems list now; it is read only while the native window is visible. */
+  problems?(): Promise<ProblemsView>;
   /** How the raid was chosen now; null until the game has saved the add-on's file. */
   raidChoice(): Promise<RaidChoice | null>;
   /** Looks in the usual places for the game. */
@@ -355,6 +387,8 @@ export interface Bridge {
   onRaids(listener: (view: RaidsView) => void): Promise<() => void>;
   /** Calls `listener` with every later reserves view; resolves to a function that stops it. */
   onReserves(listener: (view: ReservesView) => void): Promise<() => void>;
+  /** Calls `listener` with every later problems view; resolves to a function that stops it. */
+  onProblems?(listener: (view: ProblemsView) => void): Promise<() => void>;
   /** Calls `listener` with every later raid choice; resolves to a function that stops it. */
   onRaidChoice(listener: (choice: RaidChoice) => void): Promise<() => void>;
   /** Calls `listener` with each line the chat log follower sent or ignored; resolves to a function that stops it. */
@@ -401,7 +435,7 @@ export interface Bridge {
   notify(notice: Notice): Promise<void>;
 }
 
-export const tauriBridge: Bridge = {
+export const tauriBridge = {
   connect: (key) => invoke("connect_key", { key }),
   checkStored: () => invoke("check_stored_key"),
   removeKey: () => invoke("remove_stored_key"),
@@ -411,6 +445,7 @@ export const tauriBridge: Bridge = {
   clearRefused: (seqs) => invoke("clear_refused", { seqs }),
   raids: () => invoke("get_raids"),
   reserves: () => invoke("get_reserves"),
+  problems: () => invoke("get_problems"),
   raidChoice: () => invoke("get_raid_choice"),
   searchFolder: () => invoke("search_game_folder"),
   checkPickedFolder: (folder) => invoke("check_picked_game_folder", { folder }),
@@ -425,6 +460,7 @@ export const tauriBridge: Bridge = {
   onWindowVisible: (listener) => listen<boolean>(WINDOW_VISIBLE_EVENT, (event) => listener(event.payload)),
   onRaids: (listener) => listen<RaidsView>(RAIDS_EVENT, (event) => listener(event.payload)),
   onReserves: (listener) => listen<ReservesView>(RESERVES_EVENT, (event) => listener(event.payload)),
+  onProblems: (listener) => listen<ProblemsView>(PROBLEMS_EVENT, (event) => listener(event.payload)),
   onRaidChoice: (listener) => listen<RaidChoice>(RAID_CHOICE_EVENT, (event) => listener(event.payload)),
   onChatLog: (listener) => listen<ChatEvent>(CHAT_LOG_EVENT, (event) => listener(event.payload)),
   checkForUpdate: () => invoke("check_for_update"),
@@ -438,7 +474,7 @@ export const tauriBridge: Bridge = {
   checkAddon: (versionFolder) => invoke("check_addon_update", { folder: versionFolder }),
   installAddon: (versionFolder) => invoke("install_addon", { folder: versionFolder }),
   openAddonNotes: (version) => invoke("open_addon_notes", { version }),
-  openLootLog: (raid) => invoke("open_loot_log", { raid: raid ?? null }),
+  openLootLog: (raid?: string) => invoke("open_loot_log", { raid: raid ?? null }),
   openOfficerArea: () => invoke("open_officer_area"),
   onAddonProgress: (listener) =>
     listen<AddonProgress>(ADDON_PROGRESS_EVENT, (event) => listener(event.payload)),
@@ -447,4 +483,4 @@ export const tauriBridge: Bridge = {
   setStartAtLogin: (on) => invoke("set_start_at_login", { on }),
   finishLoginSetup: () => invoke("finish_login_setup"),
   notify: (notice) => invoke("raise_notification", { notice }),
-};
+} satisfies Bridge;

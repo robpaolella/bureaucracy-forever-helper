@@ -198,6 +198,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             QUIT_ID => {
                 app.state::<crate::upload::Runner>().stop();
                 app.state::<crate::raids::Poller>().stop();
+                app.state::<crate::problems::poller::Poller>().stop();
                 app.state::<crate::savedvars::watcher::Watcher>().stop();
                 app.exit(0);
             }

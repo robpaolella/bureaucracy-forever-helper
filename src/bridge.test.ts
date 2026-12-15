@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AddonProgress, ChatEvent, RaidChoice, RaidsView, ReservesView, SyncStatus, UpdateProgress } from "./bridge";
+import type { AddonProgress, ChatEvent, ProblemsView, RaidChoice, RaidsView, ReservesView, SyncStatus, UpdateProgress } from "./bridge";
 
 const invoke = vi.fn();
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -45,6 +45,8 @@ describe("tauriBridge", () => {
     expect(invoke).toHaveBeenLastCalledWith("get_raids");
     await tauriBridge.reserves();
     expect(invoke).toHaveBeenLastCalledWith("get_reserves");
+    await tauriBridge.problems();
+    expect(invoke).toHaveBeenLastCalledWith("get_problems");
     await tauriBridge.raidChoice();
     expect(invoke).toHaveBeenLastCalledWith("get_raid_choice");
     await tauriBridge.searchFolder();
@@ -171,6 +173,23 @@ describe("tauriBridge", () => {
     const unlisten = await tauriBridge.onReserves((view) => heard.push(view));
     expect(listen).toHaveBeenCalledWith("reserves", expect.any(Function));
     const view = { state: { kind: "waiting" }, changes: 0, first: false, problem: null };
+    emit({ payload: view });
+    expect(heard).toEqual([view]);
+    unlisten();
+    expect(stop).toHaveBeenCalled();
+  });
+
+  it("passes on each problems view from the problems event until stopped", async () => {
+    const stop = vi.fn();
+    let emit: (event: { payload: unknown }) => void = () => {};
+    listen.mockImplementation((_name, handler: typeof emit) => {
+      emit = handler;
+      return Promise.resolve(stop);
+    });
+    const heard: ProblemsView[] = [];
+    const unlisten = await tauriBridge.onProblems((view) => heard.push(view));
+    expect(listen).toHaveBeenCalledWith("problems", expect.any(Function));
+    const view = { raids: [], refusedCount: 0, waitingCount: 0, checkedAt: null, staleAt: null };
     emit({ payload: view });
     expect(heard).toEqual([view]);
     unlisten();

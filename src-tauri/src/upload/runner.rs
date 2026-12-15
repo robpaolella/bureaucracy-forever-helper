@@ -91,10 +91,27 @@ impl Runner {
         S: SecretStore + Send + Sync + 'static,
         U: Uplink + Send + 'static,
     {
+        Self::start_with_result(engine, queue, uplink, on_change, || {})
+    }
+
+    /// Like `start`, with a notification for each site answer that was rejected or left
+    /// pending. The problems poller uses it to refresh an open window immediately.
+    pub fn start_with_result<S, U>(
+        engine: Engine<S>,
+        queue: Arc<Mutex<Queue>>,
+        uplink: U,
+        on_change: impl Fn(&SyncStatus) + Send + Sync + 'static,
+        on_problem: impl Fn() + Send + Sync + 'static,
+    ) -> Runner
+    where
+        S: SecretStore + Send + Sync + 'static,
+        U: Uplink + Send + 'static,
+    {
         let shared = Arc::new(Shared::default());
         let mut uploader = Uploader::new();
         let watch = uploader.watch();
         watch.on_change(on_change);
+        watch.on_problem(on_problem);
         let thread = {
             let shared = Arc::clone(&shared);
             std::thread::spawn(move || run(&shared, &engine, &queue, &uplink, &mut uploader))
@@ -108,6 +125,12 @@ impl Runner {
 
     pub fn status(&self) -> SyncStatus {
         self.watch.get()
+    }
+
+    /// Adds the listener for rejected or pending site answers. The problems poller is
+    /// constructed after the saved-variable watcher, so app setup attaches it afterwards.
+    pub fn on_problem(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.watch.on_problem(listener);
     }
 
     /// The key or site changed: start again with the new ones now.
