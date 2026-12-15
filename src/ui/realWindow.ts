@@ -778,22 +778,22 @@ export async function startWindow(
   } catch {
     // Unknown: the window counts as shown, as it is when the officer opened the helper.
   }
-  // The problems poller works only while the native window is visible. Read its latest view
-  // when this window opens, then use every later event; browser previews omit both methods.
-  if (windowShown && bridge.problems) {
-    let sawProblems = false;
-    try {
-      if (bridge.onProblems) {
-        await bridge.onProblems((view) => {
-          sawProblems = true;
-          hearProblems(view);
-        });
-      }
+  // The native poller emits only while visible, but its listener must be registered even
+  // when the helper starts hidden so later minute-by-minute updates reach the window.
+  let sawProblems = false;
+  try {
+    if (bridge.onProblems) {
+      await bridge.onProblems((view) => {
+        sawProblems = true;
+        hearProblems(view);
+      });
+    }
+    if (windowShown && bridge.problems) {
       const first = await bridge.problems();
       if (!sawProblems) hearProblems(first);
-    } catch {
-      // The problems list is unavailable; the Awards row keeps its normal state.
     }
+  } catch {
+    // The problems list is unavailable; the Awards row keeps its normal state.
   }
 
   const hearSync = (status: SyncStatus) => {

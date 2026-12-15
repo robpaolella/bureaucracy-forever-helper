@@ -216,7 +216,7 @@ const problemsView = (raids: DemoProblemsRaid[], stale = false): ProblemsView =>
 });
 const problemsDemo = (view: ProblemsView, full = false): DemoState => {
   const base: AppState = {
-    status: { tone: "ok", word: "Sending", title: "Everything’s working" },
+    status: { tone: "ok", word: "Sending", title: "Sending awards" },
     chain: working,
     activity: activity(16),
     sentTonight: 14,

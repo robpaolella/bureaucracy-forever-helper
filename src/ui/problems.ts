@@ -40,7 +40,9 @@ function problemTime(at: number): HTMLTimeElement {
 export function problemLine(record: ProblemRecord): HTMLLIElement {
   const lead = record.kind === "refused" ? "Refused" : "Waiting";
   const what = el("span", "what", [el("span", `k k-${record.kind === "refused" ? "warn" : "closed"}`, [`${lead}:`])]);
-  if (record.unnamed) {
+  if (record.unnamed || record.kind === "waiting") {
+    // Rust gives waiting records as one grammatical sentence (for example,
+    // “A void of Earthshaker to …, until …”); don't duplicate its subject.
     what.append(` ${record.reason}`);
   } else {
     if (record.item) what.append(" ", el("b", undefined, [record.item]));
@@ -77,10 +79,11 @@ export function withProblems(state: AppState, view: ProblemsView | undefined, ac
   if (!view || records(view).length === 0 || state.setup) return state;
   const counts = countProblems(view);
   const ownRefusal = state.chain.awards.message;
+  const stopped = state.chain.awards.tone === "stop";
   const row: ChainRow = {
     ...state.chain.awards,
-    tone: counts.refused ? "warn" : "closed",
-    word: counts.refused ? `${counts.refused} refused` : `${counts.waiting} waiting`,
+    tone: stopped ? state.chain.awards.tone : counts.refused ? "warn" : "closed",
+    word: stopped ? state.chain.awards.word : counts.refused ? `${counts.refused} refused` : `${counts.waiting} waiting`,
     broken: true,
     // A refusal from this helper keeps its existing explanation and loot-log button;
     // the site list follows it rather than replacing it or adding a second button.

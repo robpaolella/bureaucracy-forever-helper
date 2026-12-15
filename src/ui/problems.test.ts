@@ -84,6 +84,14 @@ describe("site problems in the Awards row", () => {
     expect(root.querySelector("h1")?.textContent).toBe("Everything’s working");
   });
 
+  it("keeps a stop state’s pill while showing a kept site list", () => {
+    const state = base();
+    state.chain.awards = { tone: "stop", word: "Waiting", detail: "Kept until they can send" };
+    const result = withProblems(state, view([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [waiting(1)] }]), { openAll() {}, openLootLog() {} });
+    expect(result.chain.awards).toMatchObject({ tone: "stop", word: "Waiting" });
+    expect(result.chain.awards.body?.[0]?.textContent).toContain("Waiting:");
+  });
+
   it("keeps this helper's refusal and its one loot-log button before the site list", () => {
     const state = base();
     state.chain.awards = {
