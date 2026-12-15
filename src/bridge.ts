@@ -181,6 +181,8 @@ export interface ProblemsRaidView {
   id: string;
   name: string;
   startsAt: number;
+  /** Unix seconds when the raid ends, for the after-raid “Shown until” note. */
+  endsAt: number;
   cancelled: boolean;
   records: ProblemRecord[];
 }

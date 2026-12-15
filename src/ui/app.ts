@@ -3,13 +3,14 @@
 // design (design/2-helper-window/index.html); styles live in window.css.
 import wordmark from "../assets/wordmark.png";
 import { ACTIVITY_RECENT, formatTime, guildTime, showSeeAll, zoneName, type ActivityEvent } from "./activity";
-import type { Raid, RaidChoice } from "../bridge";
+import type { ProblemsView, Raid, RaidChoice } from "../bridge";
 import type { AddonUpdate } from "./addonUpdate";
 import { ROW_NAMES, ROW_ORDER, firstBroken, type ChainRow, type ChainState, type RowId } from "./chain";
 import { button, el, field, link, pill, type Child, type Tone } from "./components";
 import type { KeyPanel } from "./keySettings";
 import { folderBody, type FolderActions, type FolderStep } from "./folder";
 import { updateCard, type HelperUpdate, type UpdateActions, type UpdateCheck } from "./update";
+import { problemsScreen, type ProblemsActions } from "./problems";
 
 export interface AppState {
   /** The headline and its pill, such as "Everything’s working" and "Sending". */
@@ -26,6 +27,8 @@ export interface AppState {
   choice?: RaidChoice | null;
   /** The raids list (#12), to name the chosen raid. */
   raidList?: readonly Raid[];
+  /** The site's refused and waiting records, if it has checked them while this window is open. */
+  problems?: ProblemsView;
   /** The staging site is in use: the band shows at the top of every screen. */
   staging?: boolean;
   /** A key is saved for the current site. */
@@ -90,9 +93,11 @@ export interface AppOptions {
   folderActions?: FolderActions;
   /** What the update card's buttons and link do; without them no card is shown. */
   updateActions?: UpdateActions;
+  /** What the site's problems list can open. */
+  problemsActions?: ProblemsActions;
 }
 
-export type View = "main" | "settings" | "activity";
+export type View = "main" | "settings" | "activity" | "problems";
 
 /** A Settings section to scroll into view when Settings opens. */
 export type SettingsTarget = "gameFolder";
@@ -310,6 +315,11 @@ export function mountApp(root: HTMLElement, options: AppOptions): { refresh(): v
     ];
   }
 
+  function problemsView(s: AppState): Node[] {
+    if (!s.problems || !options.problemsActions) return mainScreen(s);
+    return [header(back("Status", () => go("main"))), problemsScreen(s.problems, options.problemsActions)];
+  }
+
   function settingsScreen(): Node[] {
     const body: Child[] = [el("h1", "title-sm", ["Settings"])];
     (options.settingsSections?.() ?? []).forEach((section, i) => {
@@ -338,7 +348,9 @@ export function mountApp(root: HTMLElement, options: AppOptions): { refresh(): v
         ? settingsScreen()
         : view === "activity"
           ? activityScreen(s)
-          : mainScreen(s);
+          : view === "problems"
+            ? problemsView(s)
+            : mainScreen(s);
     root.replaceChildren(...(s.staging ? [stagingBand()] : []), ...screen);
     drawn = key;
     const body = root.querySelector<HTMLElement>("main.win-body");

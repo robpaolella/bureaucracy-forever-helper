@@ -8,6 +8,7 @@ fn raid(id: &str) -> ProblemRaid {
         id: id.into(),
         name: format!("Raid {id}"),
         starts_at: 100,
+        ends_at: 3_700,
         cancelled: false,
     }
 }
@@ -116,6 +117,11 @@ fn builds_newest_first_and_waits_more_than_ten_minutes() {
     assert_eq!(view.refused_count, 2);
     assert_eq!(view.waiting_count, 1);
     assert_eq!(view.checked_at, Some(1_000));
+    assert_eq!(view.raids[0].ends_at, 3_700);
+    assert_eq!(
+        serde_json::to_value(&view).unwrap()["raids"][0]["endsAt"],
+        3_700
+    );
     assert_eq!(
         view.raids[0]
             .records
@@ -307,6 +313,7 @@ fn preserves_only_retryable_previous_records_and_marks_them_stale() {
             id: "r1".into(),
             name: "Old".into(),
             starts_at: 1,
+            ends_at: 3_601,
             cancelled: true,
             records: vec![ProblemRecord {
                 id: "old".into(),

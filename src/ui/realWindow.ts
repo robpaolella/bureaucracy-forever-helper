@@ -1,7 +1,7 @@
 // The real helper window: the screens from app.ts drawn from one state, with the Guild site
 // row filled in by the key engine through the bridge. Later issues add their own rows and
 // Settings sections by changing the state through the same store.
-import type { Bridge, ChangeOutcome, LoginOutcome, ChatEvent, RaidChoice, FolderOutcome, KeyOutcome, RaidsView, ReloadReason, ReservesView, SyncStatus } from "../bridge";
+import type { Bridge, ChangeOutcome, LoginOutcome, ChatEvent, ProblemsView, RaidChoice, FolderOutcome, KeyOutcome, RaidsView, ReloadReason, ReservesView, SyncStatus } from "../bridge";
 import { createStore, type Store } from "../state";
 import { mountApp, type AppState, type KeyStep } from "./app";
 import { addonRow, addonSwitchSection, addonUpdates } from "./addonUpdate";
@@ -14,6 +14,7 @@ import { trayStatusOf } from "./tray";
 import { gameFolderSection, shortPath, stepFor, type FolderActions, type FolderStep } from "./folder";
 import { keySection, loginControls, stagingSection, type KeyActions } from "./keySettings";
 import { helperUpdates, versionsSection } from "./update";
+import { withProblems, type ProblemsActions } from "./problems";
 
 /** How often the helper looks for a newer version of itself while it runs. */
 export const UPDATE_CHECK_EVERY = 6 * 60 * 60 * 1000;
@@ -555,12 +556,20 @@ export async function startWindow(
     },
   };
   // A sync problem on the Awards row wins: then the raid choice is shown nowhere.
+  const problemsActions: ProblemsActions = {
+    openAll: () => app.show("problems"),
+    openLootLog: (raid) => void bridge.openLootLog(raid).catch(() => {}),
+  };
   const shown = () => {
     const s = store.get();
     const chosen = withChoice(s, Date.now());
+    // A local refusal remains the row's primary message; the site list follows it and
+    // reuses its loot-log button. A sync problem must also suppress the raid-choice tray line.
     const synced = withSync(chosen, sync, syncActions, itemNames);
-    const result = synced.chain.awards === chosen.chain.awards ? synced : withSync(s, sync, syncActions, itemNames);
-    return withFolder(result, () => app.show("settings", "gameFolder"));
+    const syncWins = synced.chain.awards !== chosen.chain.awards;
+    const withoutChoice = syncWins ? withSync(s, sync, syncActions, itemNames) : synced;
+    const withSiteProblems = withProblems(withoutChoice, s.problems, problemsActions);
+    return withFolder(withSiteProblems, () => app.show("settings", "gameFolder"));
   };
 
   const updates = helperUpdates(store, bridge);
@@ -596,6 +605,7 @@ export async function startWindow(
     onOpenOfficerArea: () => void bridge.openOfficerArea().catch(() => {}),
     folderActions: actions,
     updateActions: updates,
+    problemsActions,
   });
   store.subscribe(app.refresh);
   // The tray shows the same status as the window; it is told only when that changes.
@@ -751,19 +761,41 @@ export async function startWindow(
   }
   // The app says when it shows or hides the window (the webview's own events differ by system).
   // A start at login leaves it hidden, so it is asked first; an event that lands first is newer.
+  const hearProblems = (view: ProblemsView) => store.set((s) => ({ ...s, problems: view }));
+  const refreshProblems = () => void bridge.problems?.().then(hearProblems, () => {});
   let sawVisible = false;
   try {
     await bridge.onWindowVisible((visible) => {
       sawVisible = true;
       windowShown = visible;
-      if (visible) markDisplayed();
-      else clearShown();
+      if (visible) {
+        markDisplayed();
+        refreshProblems();
+      } else clearShown();
     });
     const first = await bridge.windowVisible();
     if (!sawVisible) windowShown = first;
   } catch {
     // Unknown: the window counts as shown, as it is when the officer opened the helper.
   }
+  // The problems poller works only while the native window is visible. Read its latest view
+  // when this window opens, then use every later event; browser previews omit both methods.
+  if (windowShown && bridge.problems) {
+    let sawProblems = false;
+    try {
+      if (bridge.onProblems) {
+        await bridge.onProblems((view) => {
+          sawProblems = true;
+          hearProblems(view);
+        });
+      }
+      const first = await bridge.problems();
+      if (!sawProblems) hearProblems(first);
+    } catch {
+      // The problems list is unavailable; the Awards row keeps its normal state.
+    }
+  }
+
   const hearSync = (status: SyncStatus) => {
     sync = status;
     markDisplayed();

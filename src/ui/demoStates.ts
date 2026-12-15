@@ -1,6 +1,6 @@
 // Sample window states for the test-only demo page, named as in the approved design
 // (design/2-helper-window/index.html). Every name is invented.
-import type { RaidChoice, ReservesView, SyncStatus } from "../bridge";
+import type { ProblemsView, RaidChoice, ReservesView, SyncStatus } from "../bridge";
 import type { ActivityEvent } from "./activity";
 import type { AppState, KeyStep, View } from "./app";
 import type { ChainRow, ChainState } from "./chain";
@@ -8,6 +8,7 @@ import type { FolderStep } from "./folder";
 import { applyRaids, withChoice, withFolder } from "./realWindow";
 import { addonFailedEvent, addonRow, addonUpdatedEvent, type AddonUpdate } from "./addonUpdate";
 import { withSync } from "./sync";
+import { withProblems } from "./problems";
 import { updateFailedEvent, type HelperUpdate } from "./update";
 
 export interface DemoState {
@@ -192,6 +193,38 @@ const addonUpdate = (update: AddonUpdate, installed: string, extra?: ActivityEve
 const wrote: ActivityEvent = { at: 0, tone: "ok", kind: "Reserves written", text: "for Molten Core and Blackwing Lair. Type /reload in game." };
 const joined: ActivityEvent = { at: 0, tone: "ok", kind: "Connected", text: "to the guild site." };
 
+const problemAt = (hour: number, minute: number) => Math.floor(new Date().setHours(hour, minute, 0, 0) / 1000);
+const problem = (kind: "refused" | "waiting", hour: number, minute: number, over: Partial<ProblemsView["raids"][number]["records"][number]> = {}) => ({
+  id: `${hour}-${minute}-${kind}`,
+  kind,
+  at: problemAt(hour, minute),
+  item: kind === "refused" ? "Striker’s Mark" : "Earthshaker",
+  character: kind === "refused" ? "Bram Hollow" : "Tobin Reyes",
+  unnamed: false,
+  reason: kind === "refused" ? "It clashes with an award the site already has." : "until the award reaches the site.",
+  sender: kind === "refused" ? "Isolde Fenn" : null,
+  yours: false,
+  ...over,
+});
+type DemoProblemsRaid = Omit<ProblemsView["raids"][number], "endsAt"> & { endsAt?: number };
+const problemsView = (raids: DemoProblemsRaid[], stale = false): ProblemsView => ({
+  raids: raids.map((raid) => ({ ...raid, endsAt: raid.endsAt ?? problemAt(1, 0) })),
+  refusedCount: raids.flatMap((raid) => raid.records).filter((record) => record.kind === "refused").length,
+  waitingCount: raids.flatMap((raid) => raid.records).filter((record) => record.kind === "waiting").length,
+  checkedAt: problemAt(23, stale ? 42 : 58),
+  staleAt: stale ? problemAt(23, 42) : null,
+});
+const problemsDemo = (view: ProblemsView, full = false): DemoState => {
+  const base: AppState = {
+    status: { tone: "ok", word: "Sending", title: "Everything’s working" },
+    chain: working,
+    activity: activity(16),
+    sentTonight: 14,
+  };
+  const app = withProblems(base, view, { openAll() {}, openLootLog() {} });
+  return { app, ...(full ? { view: "problems" as const } : {}) };
+};
+
 export const demoStates: Record<string, DemoState> = {
   live: {
     app: {
@@ -210,6 +243,34 @@ export const demoStates: Record<string, DemoState> = {
       sentTonight: 48,
     },
   },
+  problems: problemsDemo(problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [problem("refused", 21, 52), problem("waiting", 22, 3), problem("refused", 23, 41, { item: "Gauntlets of Might", character: "Corvin Ashbey", reason: "No character on the site has that name.", sender: "Mirela Stone" })] }])),
+  "problems-waiting": problemsDemo(problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [problem("waiting", 23, 31, { item: "Sabatons of Might", character: "Wren Caldwell" })] }])),
+  "problems-own": (() => {
+    const app = syncing({ kind: "refused", otherSite: 0, records: [{ seq: 0, id: "own", item: 19019, character: "Thessaly Ward", code: "x" }] }, [], 11).app;
+    return { app: { ...app, problems: problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [problem("refused", 21, 52), problem("refused", 23, 56, { item: "Bindings of the Windseeker", character: "Thessaly Ward", yours: true, sender: null })] }]) } };
+  })(),
+  "problems-unnamed": problemsDemo(problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [problem("refused", 22, 40, { item: null, character: null, unnamed: true, reason: "An award this computer hasn’t seen. It clashes with an award the site already has.", sender: null }), problem("waiting", 23, 12, { item: null, character: null, unnamed: true, reason: "A void of an award this computer hasn’t seen." })] }])),
+  "problems-stale": problemsDemo(problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [problem("refused", 21, 52), problem("waiting", 22, 3), problem("refused", 23, 41, { item: "Gauntlets of Might", character: "Corvin Ashbey", reason: "No character on the site has that name.", sender: "Mirela Stone" })] }], true)),
+  "problems-after": problemsDemo(problemsView([{ id: "mc", name: "Molten Core", startsAt: 0, endsAt: problemAt(1, 0) - 24 * 60 * 60, cancelled: false, records: [problem("refused", 8, 52), problem("waiting", 9, 3), problem("refused", 9, 41, { item: "Gauntlets of Might", character: "Corvin Ashbey", reason: "No character on the site has that name.", sender: "Mirela Stone" })] }])),
+  "problems-full": problemsDemo(problemsView([
+    { id: "mc", name: "Molten Core", startsAt: 0, cancelled: false, records: [
+      problem("refused", 21, 52),
+      problem("waiting", 22, 3),
+      problem("refused", 22, 11, { item: "Medallion of Steadfast Might", character: "Percival Ashdown-Whitlock", reason: "That character belongs to a different member.", sender: "Mirela Stone" }),
+      problem("waiting", 22, 24, { item: "Talisman of Ephemeral Power", character: "Hale Brennick" }),
+      problem("refused", 22, 30, { item: "Mana Igniting Cord", character: "Nadia Orlov", reason: "That boss isn’t in this raid’s loot table.", sender: "Garrick Thorne" }),
+      problem("refused", 22, 47, { item: "Core Hound Tooth", character: "Wren Caldwell", reason: "It was handed out by a character without officer access.", sender: "Oskar Lindqvist" }),
+      problem("refused", 22, 55, { item: "Felheart Gloves", character: "Mirela Stone", reason: "It clashes with an award the site already has." }),
+      problem("refused", 23, 2, { item: "Unknown item 21500", character: "Élise Marchand", reason: "The site couldn’t check the item yet.", yours: true, sender: null }),
+      problem("waiting", 23, 16, { item: "Onslaught Girdle", character: "Aldric Vane" }),
+      problem("refused", 23, 21, { item: "Band of Accuria", character: "Thessaly Ward", reason: "It was meant for the staging site.", sender: "Garrick Thorne" }),
+      problem("refused", 23, 25, { item: "Robe of Volatile Power", character: "Hale Brennick", reason: "A practice award can’t go to the real site." }),
+      problem("refused", 23, 29, { item: "Crimson Shocker", character: "Tobin Reyes", reason: "It names a different raid." }),
+      problem("refused", 23, 34, { item: null, character: null, unnamed: true, reason: "An award this computer hasn’t seen.", sender: null }),
+      problem("refused", 23, 41, { item: "Gauntlets of Might", character: "Corvin Ashbey", reason: "No character on the site has that name.", sender: "Mirela Stone" }),
+    ] },
+    { id: "bwl", name: "Blackwing Lair", startsAt: 0, cancelled: true, records: [problem("refused", 23, 44, { item: "Azuresong Mageblade", character: "Élise Marchand", reason: "The raid was cancelled." }), problem("refused", 23, 40, { item: "Bonereaver’s Edge", character: "Garrick Thorne", reason: "The raid was cancelled." })] },
+  ]), true),
   ready: ready(),
   chosen: choosing({}),
   "chosen-live": choosing({}, true),

@@ -57,10 +57,15 @@ struct StoredRaid {
 }
 
 fn load_history(path: &Path) -> HashMap<String, StoredRaid> {
-    std::fs::read(path)
+    let mut history = std::fs::read(path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .and_then(|bytes| serde_json::from_slice::<HashMap<String, StoredRaid>>(&bytes).ok())
+        .unwrap_or_default();
+    // Histories written before `ProblemRaid` carried its end time retain it on StoredRaid.
+    for stored in history.values_mut() {
+        stored.raid.ends_at = stored.ends_at;
+    }
+    history
 }
 fn save_history(path: &Path, history: &HashMap<String, StoredRaid>) {
     let Ok(bytes) = serde_json::to_vec(history) else {
@@ -289,11 +294,12 @@ fn run<S, P, R, L, O, N>(
 
 fn remember_raids(known: &mut HashMap<String, StoredRaid>, raids: &[Raid]) {
     for raid in raids {
+        let raid = ProblemRaid::from(raid);
         known.insert(
             raid.id.clone(),
             StoredRaid {
-                raid: ProblemRaid::from(raid),
-                ends_at: raid.starts_at + raid.duration_min * 60,
+                ends_at: raid.ends_at,
+                raid,
             },
         );
     }
