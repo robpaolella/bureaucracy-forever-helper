@@ -90,6 +90,9 @@ pub struct ProblemRaid {
     pub id: String,
     pub name: String,
     pub starts_at: i64,
+    /// Unix seconds when the raid ends, retained so the window can name the last-list deadline.
+    #[serde(default)]
+    pub ends_at: i64,
     pub cancelled: bool,
 }
 
@@ -99,6 +102,7 @@ impl From<&Raid> for ProblemRaid {
             id: raid.id.clone(),
             name: raid.name.clone(),
             starts_at: raid.starts_at,
+            ends_at: raid.starts_at + raid.duration_min * 60,
             cancelled: false,
         }
     }
@@ -138,6 +142,8 @@ pub struct ProblemsRaidView {
     pub id: String,
     pub name: String,
     pub starts_at: i64,
+    /// Unix seconds when the raid ends, for the “Shown until” note after a raid.
+    pub ends_at: i64,
     pub cancelled: bool,
     pub records: Vec<ProblemRecord>,
 }
@@ -223,6 +229,7 @@ pub fn build_with_names(
                     id: input.raid.id,
                     name: input.raid.name,
                     starts_at: input.raid.starts_at,
+                    ends_at: input.raid.ends_at,
                     cancelled: input.raid.cancelled
                         || answer
                             .rejected

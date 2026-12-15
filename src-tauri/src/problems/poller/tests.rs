@@ -43,6 +43,7 @@ fn selects_reserves_raids_and_the_last_awarded_raid_through_twelve_hours_after_i
                 id: "last".into(),
                 name: "Last".into(),
                 starts_at: 0,
+                ends_at: 3_600,
                 cancelled: false,
             },
             ends_at: 3_600,
@@ -55,6 +56,7 @@ fn selects_reserves_raids_and_the_last_awarded_raid_through_twelve_hours_after_i
                 id: "ended-cancelled".into(),
                 name: "Cancelled raid".into(),
                 starts_at: 0,
+                ends_at: 3_600,
                 cancelled: true,
             },
             ends_at: 3_600,
@@ -201,6 +203,7 @@ fn saves_current_raid_timing_for_a_restart_while_the_window_is_hidden() {
     save_history(&path, &history);
     let restored = load_history(&path);
     assert_eq!(restored["r"].ends_at, 3_700);
+    assert_eq!(restored["r"].raid.ends_at, 3_700);
     let _ = std::fs::remove_file(path);
 }
 

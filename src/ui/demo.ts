@@ -47,6 +47,7 @@ export function renderDemo(root: HTMLElement, name = ""): void {
       settingsSections: () => [stagingSection(Boolean(state.app.staging), undefined, keyInert), keySection(true, true, undefined, keyInert), gameFolderSection(state.app.gamePath, undefined, inert), el("section", "stack", [...loginControls(true, undefined, false, () => {}), ...addonSwitchSection().children]), versionsSection(state.app.helperVersion, undefined, false, () => {}, state.app.addonVersion)],
       folderActions: inert,
       updateActions: { install() {}, later() {}, notes() {} },
+      problemsActions: { openAll() {}, openLootLog() {} },
     });
     return;
   }
