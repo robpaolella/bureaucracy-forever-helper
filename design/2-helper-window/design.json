@@ -1,5 +1,5 @@
 {
-  "design_issue": 62,
+  "design_issue": 151,
   "covers": [
     3,
     4,
@@ -22,11 +22,14 @@
     52,
     53,
     56,
-    60
+    60,
+    130
   ],
-  "revision": 4,
+  "revision": 5,
   "versions": {
-    "approved": "index.html"
+    "a": "versions/a.html",
+    "b": "versions/b.html",
+    "c": "versions/c.html"
   },
   "states": [
     "key-empty",
@@ -68,6 +71,13 @@
     "not-loaded",
     "not-chosen",
     "not-guild-run",
+    "problems",
+    "problems-waiting",
+    "problems-own",
+    "problems-unnamed",
+    "problems-stale",
+    "problems-after",
+    "problems-full",
     "tray",
     "notification"
   ],

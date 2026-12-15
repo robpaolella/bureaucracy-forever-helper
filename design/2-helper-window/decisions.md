@@ -1,7 +1,7 @@
 # Design decisions: the helper's window
 
-- Design issue: #62 (revision 4; revision 3 was #44, revision 2 was #33, revision 1 was #2); covered build issues: as in `design.json`, now including #60
-- Revision: 4; replaces: revision 3 (#44)
+- Design issue: #151 (revision 5; revision 4 was #62, revision 3 was #44, revision 2 was #33, revision 1 was #2); covered build issues: as in `design.json`, now including #130
+- Revision: 5; replaces: revision 4 (#62)
 - Maker: claude-bridge/claude-opus-5-5 (Opus 5.5), thinking medium
 
 ## Choice and approval
@@ -138,3 +138,8 @@ conductor, the design session owns that follow-up. Later revisions use new issue
 - **Screenshots:** new or changed states only (`chosen`, `chosen-live`, `chosen-no-name`, `not-loaded`, `not-chosen`, `not-guild-run`, `tray`'s caption) were copied into `approved/` (390, 1440) and `approved/real-size/` (420×640), with new manifests over every state. Other states keep their earlier screenshots: recaptured, their window content is identical, and only the newer browser's text rendering differs. `real-size/network.txt` is this revision's offline pass, listing only `file:` and `data:` requests.
 - **Rules for the build (#60):** the six states, the wording and the rules in brief.md, Revision 4: the latest award decides the raid, "Chosen by" only when the saved data names that raid; the read time; saved data older than 12 hours ignored; unknown or missing `activeBy` falls back to today's wording; the new Awards states never open the row and leave the header, tray dot and notifications alone.
 - Open items: none affecting the approved scope.
+
+## Revision 5 (2026-12-14, issue #151): the site's problems list
+- Maker: claude-bridge/claude-opus-5-5 (Opus 5.5).
+- Robert's answers in this design tab, 2026-12-14, to questions 1 to 3 (brief.md, Revision 5, Rules): "Just do whatever you recommend here." So: 1 the Reserves raids plus the last raid, until 12 hours after it ends; 2 the Awards row only (amber for refused, grey for waiting), headline, tray and notifications unchanged; 3 waiting records shown after 10 minutes.
+- Independent critique: `node /git/maestro/routing/route.ts role checker --maker claude-bridge/claude-opus-5-5` gave GPT-5.6 Terra (`--model openai/gpt-5.6-terra --thinking medium`). Command: `node /git/maestro/scripts/read-only-run.ts "$PWD" review /git/maestro/skills/design-feature/reviewer-prompt.md "Design: …/design/2-helper-window (revision 5, issue #151 …). Images and manifest: /tmp/design-review-bdPVhy/versions. Maker: claude-bridge/claude-opus-5-5." -- --model openai/gpt-5.6-terra --thinking medium`. Verdict (2026-12-14): **PASS**, no fixes. All 288 images (3 versions × 48 states × default × 390/1440) decoded and inspected; workspace unchanged. Stated limits: no browser, keyboard or screen-reader run; native tray, notifications and live API errors are proven only in the build.
