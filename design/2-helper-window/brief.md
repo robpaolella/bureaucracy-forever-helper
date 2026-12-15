@@ -259,6 +259,8 @@ None.
 - **C, In Activity:** the Awards row's caption counts them ("2 awards refused and 1 waiting on the site for Molten Core…") with "See them in Activity"; the list sits at the top of the Activity screen, above the activity lines.
 Independent decision: (4) where the list sits. Window size, tray and notifications are the same in every version.
 
+Chosen (Robert, 2026-12-14): **A**, in the Awards row. B and C were dropped (decisions.md, Revision 5). In `index.html` the Awards row opens with the newest two records, the "Checked" line, "Open the loot log" (only when something was refused and the row isn't already showing the helper's own refusal, which has that button) and "See all N" when there are more than two; "See all" opens the "Problems on the site" screen (`problems-full`), whose "Status" button goes back.
+
 ### Host
 The approved `index.html` (revision 4) is the editable host: a single offline file with fonts and images inlined; no app page is snapshotted (as revisions 1 to 4). Phone/desktop: as the rest of this design (fixed 420×640 window; 390 scaled, 1440 on a backdrop). One theme. Content past the window's height scrolls inside it, so captures show the first 640px.
 
@@ -267,4 +269,4 @@ The approved `index.html` (revision 4) is the editable host: a single offline fi
 - 420×640: as revision 4 (`bare=1`, viewport 420×640), with an offline pass writing `network.txt`.
 
 ### Open decisions
-- 4: where the list sits (A, B or C), for Robert in Open Design.
+None.
