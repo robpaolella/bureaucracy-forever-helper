@@ -622,3 +622,90 @@ fn the_real_store_saves_reads_and_removes_each_sites_key() {
     assert_eq!(store.read(Site::Staging), Ok(Some(key(OTHER_KEY))));
     store.delete(Site::Staging).unwrap();
 }
+
+#[test]
+fn problems_call_reads_the_answer_and_sorts_each_http_outcome() {
+    use crate::problems::{ProblemsFailure, SiteProblem};
+
+    let good = json(
+        "200 OK",
+        r#"{"formatVersion":1,"raid":"r1","generated":1000,"rejected":[{"id":"bad","code":"unknown-character","type":"award","at":900}],"pending":[{"id":"wait","type":"void","key":"award","at":100}]}"#,
+    );
+    let site = FakeSite::start(good);
+    let answer = client(&site.address, &site.address)
+        .problems(Site::Production, &key(KEY), "raid / 1")
+        .unwrap();
+    assert_eq!(answer.raid, "r1");
+    assert_eq!(
+        answer.rejected,
+        vec![SiteProblem {
+            id: "bad".into(),
+            code: Some("unknown-character".into()),
+            kind: "award".into(),
+            key: None,
+            at: 900
+        }]
+    );
+    assert!(
+        site.requests()[0].starts_with("GET /api/helper/raids/raid%20%2F%201/problems HTTP/1.1")
+    );
+
+    let cases = [
+        (
+            json(
+                "404 Not Found",
+                r#"{"error":"No raid.","code":"unknown-raid"}"#,
+            ),
+            ProblemsFailure::UnknownRaid,
+        ),
+        (
+            json(
+                "401 Unauthorized",
+                r#"{"error":"No key.","code":"bad-key"}"#,
+            ),
+            ProblemsFailure::KeyRefused(Refusal::BadKey),
+        ),
+        (
+            json(
+                "403 Forbidden",
+                r#"{"error":"Officers only.","code":"not-officer"}"#,
+            ),
+            ProblemsFailure::KeyRefused(Refusal::NotOfficer),
+        ),
+        (
+            json(
+                "503 Service Unavailable",
+                r#"{"error":"Off.","code":"helper-off"}"#,
+            ),
+            ProblemsFailure::HelperOff,
+        ),
+        (
+            Answer::With(
+                "429 Too Many Requests",
+                "Content-Type: application/json\r\nRetry-After: 17\r\n",
+                r#"{"error":"Slow down.","code":"rate-limited"}"#,
+            ),
+            ProblemsFailure::TryLater {
+                retry_after: Some(17),
+            },
+        ),
+        (
+            json(
+                "500 Internal Server Error",
+                r#"{"error":"Down.","code":"server-error"}"#,
+            ),
+            ProblemsFailure::TryLater { retry_after: None },
+        ),
+        (
+            Answer::Silent,
+            ProblemsFailure::TryLater { retry_after: None },
+        ),
+    ];
+    for (answer, expected) in cases {
+        let site = FakeSite::start(answer);
+        assert_eq!(
+            client(&site.address, &site.address).problems(Site::Production, &key(KEY), "r1"),
+            Err(expected)
+        );
+    }
+}
