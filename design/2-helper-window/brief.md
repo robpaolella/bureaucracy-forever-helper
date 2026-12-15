@@ -251,7 +251,7 @@ None.
 | problems-unnamed | Records the helper can't name |
 | problems-stale | The last check failed; the last list is kept |
 | problems-after | Next morning, no raids coming up; last night's raid still listed until 12 hours after it ended |
-| problems-full | Maximum content: the whole list, two raids (one cancelled), 11 refused and 3 waiting, every code, long names |
+| problems-full | Maximum content: the whole list, two raids (one cancelled), 13 refused and 3 waiting, every section 5 code (`key-conflict` twice), long names |
 
 ### Versions (built by `/tmp/d151-build/build.py` from `index.html`; every other state unchanged)
 - **A, In the Awards row:** the Awards row opens with the newest two, "Checked" time, "Open the loot log" and "See all N", which opens a "Problems on the site" screen (like Activity's).
