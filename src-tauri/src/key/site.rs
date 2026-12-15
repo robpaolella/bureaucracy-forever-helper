@@ -4,6 +4,7 @@
 //! to sort.
 
 use super::{Connection, HelperKey, Refusal, Site, SiteError};
+use crate::problems::{ProblemsAnswer, ProblemsFailure};
 use crate::raids::{Raid, RaidsFailure};
 use crate::throttle::{self, Throttle};
 use serde_json::Value;
@@ -76,6 +77,34 @@ impl SiteClient {
             _ => failure(site, status, html, body.as_ref()),
         };
         Err(RaidsFailure { error, retry_after })
+    }
+
+    /// Asks `site` for one raid's uncached problems list (ADDON-SPEC 7.4). It uses the
+    /// same key header, staging address, retry hint and shared throttle as every site call.
+    pub fn problems(
+        &self,
+        site: Site,
+        key: &HelperKey,
+        raid_id: &str,
+    ) -> Result<ProblemsAnswer, ProblemsFailure> {
+        let path = format!("/api/helper/raids/{}/problems", path_segment(raid_id));
+        let (status, html, body, retry_after) = self
+            .get(site, key, &path, MAX_RAID_BODY)
+            .map_err(|_| ProblemsFailure::TryLater { retry_after: None })?;
+        if status == 200 {
+            return ProblemsAnswer::parse(body.as_ref().unwrap_or(&Value::Null))
+                .ok_or(ProblemsFailure::TryLater { retry_after });
+        }
+        let code = body.as_ref().and_then(|b| b["code"].as_str());
+        match (status, code) {
+            (404, Some("unknown-raid")) => Err(ProblemsFailure::UnknownRaid),
+            (401 | 403, _) => match failure(site, status, html, body.as_ref()) {
+                SiteError::KeyRefused(refusal) => Err(ProblemsFailure::KeyRefused(refusal)),
+                _ => Err(ProblemsFailure::TryLater { retry_after }),
+            },
+            (503, Some("helper-off")) => Err(ProblemsFailure::HelperOff),
+            _ => Err(ProblemsFailure::TryLater { retry_after }),
+        }
     }
 
     /// Asks `site` for one raid's `snapshot` or `catchup` (ADDON-SPEC 7.1) as JSON. Its

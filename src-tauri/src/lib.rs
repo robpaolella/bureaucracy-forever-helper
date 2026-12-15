@@ -7,6 +7,7 @@ pub mod game_running;
 pub mod inbox;
 pub mod key;
 pub mod notify;
+pub mod problems;
 pub mod queue;
 pub mod raids;
 pub mod reserves;
