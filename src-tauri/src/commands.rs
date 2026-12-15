@@ -19,6 +19,7 @@ use crate::key::{
     ConnectError, Connection, HelperKey, KeyEngine, Refusal, SecretStore, ShapeError, Site,
     SiteError, StoreError, SystemStore,
 };
+use crate::problems::{poller::Poller as ProblemsPoller, ProblemsView};
 use crate::raids::{Poller, RaidsView};
 use crate::reserves::{Reserves, ReservesView};
 use crate::savedvars::choice::{Choices, RaidChoice};
@@ -339,6 +340,12 @@ pub fn get_raids(raids: tauri::State<'_, Poller>) -> RaidsView {
 #[tauri::command]
 pub fn get_reserves(reserves: tauri::State<'_, Reserves>) -> ReservesView {
     reserves.view()
+}
+
+/// The site problems list now; each later change comes as a `problems` event.
+#[tauri::command]
+pub fn get_problems(problems: tauri::State<'_, ProblemsPoller>) -> ProblemsView {
+    problems.view()
 }
 
 /// How the raid was chosen, per the newest saved file, or null before any is read; each

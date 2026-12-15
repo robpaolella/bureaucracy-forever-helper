@@ -65,14 +65,15 @@ pub fn run() {
             // add to it through this same lock. A damaged file shows in the status.
             let queue = Arc::new(Mutex::new(Queue::open(data_dir.join(queue::FILE_NAME))));
             let handle = app.handle().clone();
-            app.manage(Runner::start(
+            let runner = Runner::start(
                 engine.clone(),
                 Arc::clone(&queue),
                 SiteClient::default(),
                 move |status| {
                     let _ = handle.emit(SYNC_STATUS_EVENT, status);
                 },
-            ));
+            );
+            app.manage(runner.clone());
             // The upcoming raids, kept fresh while the window is hidden. #61 shows them;
             // the inbox and chat log work read `Poller::view`.
             let handle = app.handle().clone();
@@ -88,13 +89,14 @@ pub fn run() {
             // The reserves for those raids, written into the add-on's inbox when they change.
             // The game saving its variables (at `/reload`) tells it the officer reloaded.
             let (handle, remembered) = (app.handle().clone(), Arc::clone(&folders));
+            let reserves_raids = raids.clone();
             let running_in = Arc::clone(&folders);
             let sent = Arc::clone(&queue);
             let reserves = Reserves::start(
                 engine.clone(),
                 Inputs {
                     source: SiteClient::default(),
-                    raids: move || raids.view(),
+                    raids: move || reserves_raids.view(),
                     target: move || match remembered.remembered() {
                         game_folder::FolderOutcome::Found(install) => Some(inbox::path_in(
                             std::path::Path::new(&install.version_folder),
@@ -144,7 +146,7 @@ pub fn run() {
             // display come with the sync window. How the raid was chosen goes to the window.
             let (handle, choices) = (app.handle().clone(), Arc::new(Choices::default()));
             app.manage(choices.clone());
-            app.manage(Watcher::start(
+            let watcher = Watcher::start(
                 move || match folders.remembered() {
                     game_folder::FolderOutcome::Found(install) => {
                         Some(install.version_folder.into())
@@ -161,7 +163,35 @@ pub fn run() {
                         }
                     }
                 },
-            ));
+            );
+            let problems_readings = watcher.latest_reader();
+            app.manage(watcher);
+            // Problems are deliberately read only while the window is open. The poller
+            // retains raid details while they are upcoming so the last awarded raid remains
+            // available through the next morning.
+            let (problems_raids, problems_runner) = (raids.clone(), runner.clone());
+            let handle = app.handle().clone();
+            let problems = problems::poller::Poller::start(
+                engine.clone(),
+                problems::poller::Inputs {
+                    source: SiteClient::default(),
+                    raids: move || problems_raids.view(),
+                    readings: problems_readings,
+                    own_refusals: move |readings: &[savedvars::Reading]| {
+                        problems::poller::own_refusals(readings, &problems_runner.status())
+                    },
+                    now: || chrono::Utc::now().timestamp(),
+                },
+                problems::poller::Timing::default(),
+                move |view| {
+                    let _ = handle.emit(problems::poller::PROBLEMS_EVENT, view);
+                },
+            );
+            runner.on_problem({
+                let problems = problems.clone();
+                move || problems.upload_answered()
+            });
+            app.manage(problems);
             app.manage(engine);
             app.manage(queue);
             tray::build(app.handle())?;
@@ -171,6 +201,7 @@ pub fn run() {
             if !autostart::started_at_login(std::env::args()) {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
+                    app.state::<problems::poller::Poller>().set_visible(true);
                 }
             }
             Ok(())
@@ -189,6 +220,7 @@ pub fn run() {
             commands::clear_refused,
             commands::get_raids,
             commands::get_reserves,
+            commands::get_problems,
             commands::get_raid_choice,
             commands::check_for_update,
             commands::install_update,
@@ -211,6 +243,10 @@ pub fn run() {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = window.hide();
+                    window
+                        .app_handle()
+                        .state::<problems::poller::Poller>()
+                        .set_visible(false);
                     let _ = window.emit(notify::WINDOW_VISIBLE_EVENT, false);
                 }
                 // The menu bar's brightness follows the system theme, so the icon is redrawn.

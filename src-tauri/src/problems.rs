@@ -9,6 +9,8 @@ use serde::{Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+pub mod poller;
+
 /// A successful `GET /api/helper/raids/{raid}/problems` answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProblemsAnswer {
@@ -221,7 +223,11 @@ pub fn build_with_names(
                     id: input.raid.id,
                     name: input.raid.name,
                     starts_at: input.raid.starts_at,
-                    cancelled: input.raid.cancelled,
+                    cancelled: input.raid.cancelled
+                        || answer
+                            .rejected
+                            .iter()
+                            .any(|record| record.code.as_deref() == Some("raid-cancelled")),
                     records,
                 });
             }

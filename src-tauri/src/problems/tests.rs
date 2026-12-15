@@ -287,6 +287,20 @@ fn covers_every_refusal_code_and_each_waiting_type() {
 }
 
 #[test]
+fn keeps_a_cancelled_raid_in_the_view() {
+    let view = build(
+        vec![input(Ok(answer(
+            vec![rejected("cancelled", "raid-cancelled", 900)],
+            vec![],
+        )))],
+        &[],
+        &[],
+        &ProblemsView::default(),
+    );
+    assert!(view.raids[0].cancelled);
+}
+
+#[test]
 fn preserves_only_retryable_previous_records_and_marks_them_stale() {
     let previous = ProblemsView {
         raids: vec![ProblemsRaidView {

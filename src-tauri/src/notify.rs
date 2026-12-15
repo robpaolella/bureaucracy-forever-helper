@@ -48,6 +48,8 @@ pub const WINDOW_VISIBLE_EVENT: &str = "window-visible";
 pub fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
+        app.state::<crate::problems::poller::Poller>()
+            .set_visible(true);
         let _ = window.set_focus();
         let _ = window.emit(WINDOW_VISIBLE_EVENT, true);
     }
