@@ -430,6 +430,83 @@
       "check": "ok 420x640"
     },
     {
+      "image": "approved-problems-default-420x640.png",
+      "version": "approved",
+      "state": "problems",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-waiting-default-420x640.png",
+      "version": "approved",
+      "state": "problems-waiting",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-own-default-420x640.png",
+      "version": "approved",
+      "state": "problems-own",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-unnamed-default-420x640.png",
+      "version": "approved",
+      "state": "problems-unnamed",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-stale-default-420x640.png",
+      "version": "approved",
+      "state": "problems-stale",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-after-default-420x640.png",
+      "version": "approved",
+      "state": "problems-after",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
+      "image": "approved-problems-full-default-420x640.png",
+      "version": "approved",
+      "state": "problems-full",
+      "theme": "default",
+      "width": 420,
+      "height": 640,
+      "pixelWidth": 420,
+      "pixelHeight": 640,
+      "check": "ok 420x640"
+    },
+    {
       "image": "approved-tray-default-420x640.png",
       "version": "approved",
       "state": "tray",

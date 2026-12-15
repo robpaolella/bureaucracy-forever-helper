@@ -1,8 +1,8 @@
 # Design: the helper's window
 
-- Design issue: #62 (revision 3 was #44, revision 2 was #33, revision 1 was #2)
-- Revision: 4
-- Replaces: revision 3 (#44, PR #46)
+- Design issue: #151 (revision 4 was #62, revision 3 was #44, revision 2 was #33, revision 1 was #2)
+- Revision: 5
+- Replaces: revision 4 (#62, PR #69)
 - Source plan: robpaolella/bureaucracy-forever-addon#3 (plan v3, task 30); covered build issues below
 
 ## Job and audience
@@ -35,6 +35,7 @@ helper only shows which raids are ready and which raid awards are going to.
 | #8 | Add-on update: available (with the game-closed or `/reload` note), installing, installed, rolled back on failure; the Settings switch “Update the add-on automatically” (on by default): with it on, a release installs by itself, the add-on row shows `addon-updated`, and a notification says so; a failed automatic install shows `addon-rolled-back` with its own notification | — |
 | #24 | Settings switch “Start the helper when the computer starts”, on by default (Robert, answer 8) | Other settings |
 | #60 | How the raid was chosen: the Awards row's raid line and caption and the tray's second line (Revision 4 below) | Reading the file (#5); the live "Going to" (#30) |
+| #130 | The site's problems list (ADDON-SPEC 7.4) in the window (Revision 5 below) | Retrying `item-lookup-failed` (#129); where "Open the loot log" lands (#131); the site's own list |
 | #1 (done) | Tray / menu bar icon and menu: restyled words, order and status | — |
 
 ## Boundaries and visual authority
@@ -214,6 +215,58 @@ Chosen (Robert, 2026-10-15): **A**, the Awards row. B and C were dropped (decisi
 ### Captures
 - 390 and 1440: `node /git/maestro/scripts/design.ts shots <folder> --out <dir>`.
 - 420×640: `/tmp/d62-build/shoot.sh <folder> <out> <state>…` (kept outside the design folder): an isolated chrome-devtools-axi session opens `index.html?state=<s>&theme=default&bare=1`, resizes to 420×640, waits for the state marker and fonts, and screenshots; then an offline pass (network emulated Offline) writes `network.txt`, which lists only `file:` and `data:` requests.
+
+### Open decisions
+None.
+
+## Revision 5 (issue #151): the site's problems list
+- Design issue: #151; covers #130. Replaces revision 4 (#62, PR #69) in place, as revisions 2 to 4 did. Robert chose to show the list after a design revision (his answer on #130).
+- Source: `GET /api/helper/raids/{raid}/problems` (ADDON-SPEC 7.4, site `main`): `rejected[]` (`id`, `code`, `type?`, `key?`, `at`) and `pending[]` (`id`, `type`, `key`, `at`), oldest first, not cached. The answer carries no item or character: the helper names a record from the add-on's saved data (`awards`/`ops`, which hold every officer's awards the add-on heard; 4.4) and the item from the snapshot's loot table or the names it has heard. When it can't, the line says "this computer hasn't seen" it.
+
+### Covers
+| Build issue | Part of this feature | Out of scope |
+| --- | --- | --- |
+| #130 | Reading the problems list and showing its refused and waiting records, with every state below | Retrying `item-lookup-failed` (#129); where "Open the loot log" lands (#131); the site's own display (bureaucracy-forever#710); ADDON-SPEC changes |
+
+### Rules (Robert, 2026-12-14, in this design tab: "Just do whatever you recommend here.")
+1. **Which raids:** every raid in the Reserves list (under way or within 12 hours) and the raid awards last went to, until 12 hours after it ends (so the list is still there the next morning). A cancelled raid still answers, so its refusals stay listed under it ("· cancelled").
+2. **How loud:** refused records turn only the Awards row amber, with the count in its pill ("2 refused"); waiting records alone are grey ("1 waiting"). The headline, tray dot, tray lines and notifications are unchanged: only the helper's own refusals raise them, as today (`refused`).
+3. **Waiting records** show only once they have waited more than 10 minutes (the site's `generated` minus the record's `at`); a void or confirmation that reaches the site moments before its award is normal.
+
+### Decisions made in the design (no question needed)
+- One list: the site also lists this helper's own refusals, so they show once, marked "yours" (matched by `id`). The `refused` state's headline, message and notice are unchanged.
+- Each line: time (officer's local time, guild time on hover/focus, as Activity), "Refused:" (amber) or "Waiting:" (grey) as a word, never colour alone; the item and character; the reason in plain words; "sent by <officer>" for a refused award when the add-on's data names its `sender`. Newest first, like Activity (the site sends oldest first).
+- Reading the list: when the window opens, every minute while it is open, and after an upload answered `rejected` or `pending`. Not while the window is hidden (nothing outside the window changes).
+- Errors: `401`/`403` and `503 helper-off` are already shown by the key and site states; `404 unknown-raid` drops that raid; `429`, `5xx` or no connection keep the last list with "Couldn't check again, so this is the list from 11:42 PM. The helper tries again every minute." (`problems-stale`). An empty list shows nothing extra (as `live`).
+- The only action is "Open the loot log" (fixes happen on the site); waiting records need nothing.
+- Wording per code: `key-conflict` "It clashes with an award the site already has."; `raid-cancelled` "The raid was cancelled."; `item-not-forever` "It's not a WoW Forever item."; `item-lookup-failed` "The site couldn't check the item yet."; `unknown-boss` "That boss isn't in this raid's loot table."; `unknown-character` "No character on the site has that name."; `user-mismatch` "That character belongs to a different member."; `unknown-sender` "It was handed out by a character without officer access."; `wrong-environment` "It was meant for the staging site." (or "the guild site" on staging); `practice-refused` "A practice award can't go to the real site."; `unknown-raid` "It names a different raid."; any other code: "The site refused it." Waiting, by type: "A void of", "A replacement for", "The game's confirmation of", "The game's “not received” for" <item> to <character>, "until the award reaches the site." Unnamed: "An award this computer hasn't seen." / "A void of an award this computer hasn't seen."
+- Item without a name: "Unknown item <id>" (the officer can look the id up; the site doesn't send names).
+
+### New states
+| State slug | Situation |
+| --- | --- |
+| problems | Live raid; 2 refused (other officers) and 1 waiting |
+| problems-waiting | Only 1 waiting record: grey, quiet |
+| problems-own | This helper's own refusal (`refused` state) plus another officer's |
+| problems-unnamed | Records the helper can't name |
+| problems-stale | The last check failed; the last list is kept |
+| problems-after | Next morning, no raids coming up; last night's raid still listed until 12 hours after it ended |
+| problems-full | Maximum content: the whole list, two raids (one cancelled), 13 refused and 3 waiting, every section 5 code (`key-conflict` twice), long names |
+
+### Versions (built by `/tmp/d151-build/build.py` from `index.html`; every other state unchanged)
+- **A, In the Awards row:** the Awards row opens with the newest two, "Checked" time, "Open the loot log" and "See all N", which opens a "Problems on the site" screen (like Activity's).
+- **B, Own section:** an "On the site" section under the chain, like Recent activity, with the newest two and "See all N" to the same screen. The Awards row only shows the pill.
+- **C, In Activity:** the Awards row's caption counts them ("2 awards refused and 1 waiting on the site for Molten Core…") with "See them in Activity"; the list sits at the top of the Activity screen, above the activity lines.
+Independent decision: (4) where the list sits. Window size, tray and notifications are the same in every version.
+
+Chosen (Robert, 2026-12-14): **A**, in the Awards row. B and C were dropped (decisions.md, Revision 5). In `index.html` the Awards row opens with the newest two records, the "Checked" line, "Open the loot log" (only when something was refused and the row isn't already showing the helper's own refusal, which has that button) and "See all N" when there are more than two; "See all" opens the "Problems on the site" screen (`problems-full`), whose "Status" button goes back.
+
+### Host
+The approved `index.html` (revision 4) is the editable host: a single offline file with fonts and images inlined; no app page is snapshotted (as revisions 1 to 4). Phone/desktop: as the rest of this design (fixed 420×640 window; 390 scaled, 1440 on a backdrop). One theme. Content past the window's height scrolls inside it, so captures show the first 640px.
+
+### Captures
+- 390 and 1440: `node /git/maestro/scripts/design.ts shots <folder> --out <dir>`.
+- 420×640: as revision 4 (`bare=1`, viewport 420×640), with an offline pass writing `network.txt`.
 
 ### Open decisions
 None.

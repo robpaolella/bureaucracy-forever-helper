@@ -450,6 +450,128 @@ function boot(versionName, versionNote, render) {
   document.documentElement.dataset.theme = theme;
 }
 
+/* Revision 5 (#151): the site's problems list (ADDON-SPEC 7.4), for the raids the helper hands over
+   and the raid awards last went to (for 12 hours after it ends). Sample data only. */
+const REASON = {
+  'key-conflict': 'It clashes with an award the site already has.',
+  'raid-cancelled': 'The raid was cancelled.',
+  'item-not-forever': 'It’s not a WoW Forever item.',
+  'item-lookup-failed': 'The site couldn’t check the item yet.',
+  'unknown-boss': 'That boss isn’t in this raid’s loot table.',
+  'unknown-character': 'No character on the site has that name.',
+  'user-mismatch': 'That character belongs to a different member.',
+  'unknown-sender': 'It was handed out by a character without officer access.',
+  'wrong-environment': 'It was meant for the staging site.',
+  'practice-refused': 'A practice award can’t go to the real site.',
+  'unknown-raid': 'It names a different raid.',
+};
+const WAITS = { void: 'A void of', replace: 'A replacement for', confirm: 'The game’s confirmation of', 'not-confirmed': 'The game’s “not received” for' };
+const WAIT_UNNAMED = { void: 'A void of an award this computer hasn’t seen.', replace: 'A replacement for an award this computer hasn’t seen.', confirm: 'A confirmation of an award this computer hasn’t seen.', 'not-confirmed': 'A “not received” for an award this computer hasn’t seen.' };
+// kind: refused (code) or waiting (type). item/char null when the helper can't name the record.
+const R = (code, item, char, by, time) => ({ kind: 'refused', code, item, char, by, time });
+const W = (type, item, char, time) => ({ kind: 'waiting', type, item, char, time });
+const subj = p => `<b>${esc(p.item)}</b>${p.char ? ` to ${esc(p.char)}` : ''}`;
+function probLine(p) {
+  if (p.kind === 'refused') {
+    const what = p.item ? `${subj(p)}. ${REASON[p.code]}` : `An award this computer hasn’t seen. ${REASON[p.code]}`;
+    const by = p.by === 'you' ? ' <span class="meta">· yours</span>' : p.by ? ` <span class="meta">· sent by ${esc(p.by)}</span>` : '';
+    return { tone: 'warn', k: 'Refused', html: what + by, time: p.time };
+  }
+  const what = p.item ? `${WAITS[p.type]} ${subj(p)}, until the award reaches the site.` : WAIT_UNNAMED[p.type];
+  return { tone: 'closed', k: 'Waiting', html: what, time: p.time };
+}
+const newest = items => [...items].reverse(); // the site lists oldest first; the window shows newest first, like Activity
+const probList = items => actList(newest(items).map(probLine));
+const countOf = groups => groups.reduce((c, g) => { g.items.forEach(p => c[p.kind]++); return c; }, { refused: 0, waiting: 0 });
+const countWords = c => [c.refused ? `${c.refused} refused` : '', c.waiting ? `${c.waiting} waiting` : ''].filter(Boolean).join(' · ');
+const allItems = groups => groups.flatMap(g => g.items);
+const checkedLine = g => (g.note ? `${g.note} ` : '') + checkedText(g);
+const checkedText = g => g.stale
+  ? `Couldn’t check again, so this is the list from ${t(...g.checked)}. The helper tries again every minute.`
+  : `From every officer’s uploads. Checked ${t(...g.checked)}.`;
+const FOOT = 'Refused records weren’t recorded; fix them on the loot log. Waiting records apply by themselves once their award reaches the site, usually when the officer who handed it out types /reload or logs out.';
+const go = st => { const q = new URLSearchParams(location.search); q.set('state', st); q.set('theme', 'default'); location.search = q.toString(); };
+const seeAll = (n, label) => `<button class="link link-row small" type="button" onclick="go('problems-full')">${label || `See all ${n}`}</button>`;
+const lootBtn = (raid, many) => `<button class="btn btn-secondary btn-sm" type="button">${many ? `Open the loot log for ${esc(raid)}` : 'Open the loot log'}</button>`;
+// The whole list, grouped by raid when more than one has problems.
+function problemGroups(groups) {
+  const many = groups.length > 1;
+  return groups.map(g => `<section class="stack" style="gap:2px">
+    ${many ? `<div class="sec-head"><h2 class="th" style="margin:0">${esc(g.raid)}${g.cancelled ? ' · cancelled' : ''}</h2><span class="caption tabular">${countWords(countOf([g]))}</span></div>` : ''}
+    ${probList(g.items)}
+    <p class="caption">${checkedLine(g)}</p>
+    ${g.items.some(p => p.kind === 'refused') ? `<div class="row" style="margin-top:6px">${lootBtn(g.raid, many)}</div>` : ''}
+  </section>`).join('<hr class="divider">');
+}
+
+const tm = (l, g) => [l, g];
+const MC = {
+  raid: 'Molten Core', checked: tm('11:58 PM', '9:58 PM'),
+  items: [
+    R('unknown-character', 'Gauntlets of Might', 'Corvin Ashbey', 'Mirela Stone', tm('9:41 PM', '7:41 PM')),
+    R('key-conflict', 'Striker’s Mark', 'Bram Hollow', 'Isolde Fenn', tm('9:52 PM', '7:52 PM')),
+    W('void', 'Earthshaker', 'Tobin Reyes', tm('10:03 PM', '8:03 PM')),
+  ],
+};
+const MC_FULL = {
+  raid: 'Molten Core', checked: tm('11:58 PM', '9:58 PM'),
+  items: [
+    R('unknown-character', 'Gauntlets of Might', 'Corvin Ashbey', 'Mirela Stone', tm('9:41 PM', '7:41 PM')),
+    R('key-conflict', 'Striker’s Mark', 'Bram Hollow', 'Isolde Fenn', tm('9:52 PM', '7:52 PM')),
+    W('void', 'Earthshaker', 'Tobin Reyes', tm('10:03 PM', '8:03 PM')),
+    R('user-mismatch', 'Medallion of Steadfast Might', 'Percival Ashdown-Whitlock', 'Mirela Stone', tm('10:11 PM', '8:11 PM')),
+    R('item-not-forever', 'Unknown item 19999', 'Seraphine Dulac', 'Isolde Fenn', tm('10:19 PM', '8:19 PM')),
+    W('replace', 'Talisman of Ephemeral Power', 'Hale Brennick', tm('10:24 PM', '8:24 PM')),
+    R('unknown-boss', 'Mana Igniting Cord', 'Nadia Orlov', 'Garrick Thorne', tm('10:30 PM', '8:30 PM')),
+    R('unknown-sender', 'Core Hound Tooth', 'Wren Caldwell', 'Oskar Lindqvist', tm('10:47 PM', '8:47 PM')),
+    R('item-lookup-failed', 'Unknown item 21500', 'Élise Marchand', 'you', tm('11:02 PM', '9:02 PM')),
+    W('confirm', 'Onslaught Girdle', 'Aldric Vane', tm('11:16 PM', '9:16 PM')),
+    R('wrong-environment', 'Band of Accuria', 'Thessaly Ward', 'Garrick Thorne', tm('11:21 PM', '9:21 PM')),
+    R('practice-refused', 'Robe of Volatile Power', 'Hale Brennick', 'Isolde Fenn', tm('11:25 PM', '9:25 PM')),
+    R('unknown-raid', 'Crimson Shocker', 'Tobin Reyes', 'Garrick Thorne', tm('11:29 PM', '9:29 PM')),
+    R('key-conflict', null, null, null, tm('11:34 PM', '9:34 PM')),
+  ],
+};
+const BWL_CANCELLED = {
+  raid: 'Blackwing Lair', cancelled: true, checked: tm('11:58 PM', '9:58 PM'),
+  items: [
+    R('raid-cancelled', 'Bonereaver’s Edge', 'Garrick Thorne', 'Isolde Fenn', tm('11:40 PM', '9:40 PM')),
+    R('raid-cancelled', 'Azuresong Mageblade', 'Élise Marchand', 'Isolde Fenn', tm('11:44 PM', '9:44 PM')),
+  ],
+};
+const LIVE = STATES.live;
+const withProblems = (base, groups, extra = {}) => ({ ...base, problems: groups, chain: { ...base.chain, awards: base.chain.awards === 'refused' ? 'refused' : 'problems' }, ...extra });
+Object.assign(STATES, {
+  problems: withProblems(LIVE, [MC]),
+  'problems-waiting': withProblems(LIVE, [{ raid: 'Molten Core', checked: tm('11:58 PM', '9:58 PM'), items: [W('confirm', 'Sabatons of Might', 'Wren Caldwell', tm('11:31 PM', '9:31 PM'))] }]),
+  'problems-own': withProblems(STATES.refused, [{ raid: 'Molten Core', checked: tm('11:58 PM', '9:58 PM'), items: [
+    R('key-conflict', 'Striker’s Mark', 'Bram Hollow', 'Isolde Fenn', tm('9:52 PM', '7:52 PM')),
+    R('key-conflict', 'Bindings of the Windseeker', 'Thessaly Ward', 'you', tm('11:56 PM', '9:56 PM')),
+  ] }]),
+  'problems-unnamed': withProblems(LIVE, [{ raid: 'Molten Core', checked: tm('11:58 PM', '9:58 PM'), items: [
+    R('key-conflict', null, null, null, tm('10:40 PM', '8:40 PM')),
+    W('void', null, null, tm('11:12 PM', '9:12 PM')),
+  ] }]),
+  'problems-stale': withProblems(LIVE, [{ ...MC, checked: tm('11:42 PM', '9:42 PM'), stale: true }]),
+  'problems-after': withProblems(STATES['no-raids'], [{ ...MC, checked: tm('9:10 AM', '7:10 AM'), note: `Last night’s raid. Shown until ${t('1:00 PM', '11:00 AM')}, 12 hours after it ended.` }], { last: 'Molten Core' }),
+  'problems-full': withProblems(LIVE, [MC_FULL, BWL_CANCELLED], { problemsView: true }),
+});
+// The Awards row's words with problems: the count replaces "Sending"; the raid stays.
+for (const s of Object.values(STATES)) if (s.problems) {
+  const c = countOf(s.problems);
+  const refusedRow = s.chain.awards === 'refused';
+  s.awardsRow = [c.refused ? 'warn' : 'closed', c.refused ? `${c.refused} refused` : `${c.waiting} waiting`, refusedRow ? 'Others still sending' : s.last ? `Last raid: ${s.last}` : s.going ? `Going to ${s.going.name}` : 'They send as they’re handed out'];
+}
+// Activity's "Waiting" lines are grey; refused stays amber.
+document.head.insertAdjacentHTML('beforeend', '<style>.acts .k-closed { color:var(--fg-muted); }</style>');
+
+
+function problemsInRow(s, own) {
+  const items = allItems(s.problems), c = countOf(s.problems), g = s.problems[0];
+  return `    <div>${actList(newest(items).slice(0, 2).map(probLine))}</div>
+    <p class="caption">${checkedLine(g)}</p>
+    <div class="row">${!own && c.refused ? lootBtn(g.raid) : ''}<span class="spacer"></span>${items.length > 2 ? seeAll(items.length) : ''}</div>`;
+}
 /* Version B, "Chain": the five links from site to awards, each with its state; the broken link opens to say what's wrong. Setup fills the chain in. Activity is a short list with "See all". */
 const LINKS = {
   site: { name: 'Guild site', ok: ['ok', 'Connected', 'Connected as Aldric'], offline: ['stop', 'Offline', 'Can’t reach the guild site'], revoked: ['stop', 'Key refused', 'The site refused this key'], off: ['stop', 'Switched off', 'The site isn’t accepting the helper'] },
@@ -487,17 +609,21 @@ function render(s, slug) {
   if (s.kind === 'settings') return `${head(back('Done'))}<main class="win-body" style="gap:16px"><h1 class="title-sm">Settings</h1>${settingsBody(false)}</main>`;
   if (s.kind === 'tray') return `${head(gear())}${trayPreview()}`;
   if (s.kind === 'notification') return `${head(gear())}${notificationPreview()}`;
+
+  if (s.problemsView) { const c = countOf(s.problems); return `${head(back('Status'))}<main class="win-body" style="gap:10px"><div class="sec-head"><h1 class="title-sm">Problems on the site</h1><span class="caption tabular">${countWords(c)}</span></div><p class="caption">What the site refused or is holding for these raids, from every officer’s uploads. Newest first, CDT.</p>${problemGroups(s.problems)}<p class="caption">${FOOT}</p></main>`; }
   if (s.activityView) return `${head(back('Status'))}<main class="win-body" style="gap:6px"><div class="sec-head"><h1 class="title-sm">Activity</h1><span class="caption tabular">${s.sent} sent tonight</span></div><p class="caption">Today, newest first, CDT. The last 50 are kept.</p>${actList(s.list)}</main>`;
 
   // The first link that isn't fine opens with the status message and its action.
   const states = ORDER.map(id => [id, s.chain[id]]);
-  const broken = states.find(([, st]) => !['ok', 'idle', 'none', 'updated', 'chosen', 'not-loaded', 'not-chosen', 'off'].includes(st));
+  // 'off' is fine only for Awards (not a guild run); the Guild site switched off is broken.
+  const broken = states.find(([id, st]) => !['ok', 'idle', 'none', 'updated', 'chosen', 'not-loaded', 'not-chosen', 'off', 'problems'].includes(st) || (id === 'site' && st === 'off'));
   const msg = `<p class="small" style="color:var(--fg)">${esc(s.status.body)}</p>${s.status.action ? `<div class="row"><button class="btn btn-${s.status.action.kind} btn-sm" type="button">${s.status.action.label}</button></div>` : ''}`;
   const rows = states.map(([id, st]) => {
     let open = '';
     if (s.update && ((s.update.who === 'addon' && id === 'addon'))) open = updateCard(s.update).replace(/class="card tone-\w+ stack /, 'class="stack ').replace(/<p style="font-weight:600;font-size:15px">[^<]*<\/p>/, '');
+    else if (id === 'awards' && s.problems) open = (broken && broken[0] === 'awards' ? msg : '') + problemsInRow(s, broken && broken[0] === 'awards');
     else if (broken && broken[0] === id) open = msg;
-    return linkRow(id, LINKS[id][st], open, false, under(id, st, s));
+    return linkRow(id, (id === 'awards' && s.awardsRow) || LINKS[id][st], open, false, under(id, st, s));
   });
   const allGood = !broken && !s.update;
   const top = `<div class="row" style="gap:12px" aria-live="polite"><h1 class="title-sm" style="flex:1">${allGood ? (s.chain.awards === 'ok' ? 'Everything’s working' : esc(s.status.title)) : esc(s.status.title)}</h1><span class="pill ${s.status.tone}">${s.status.word}</span></div>`;
@@ -512,6 +638,6 @@ function render(s, slug) {
     <section class="stack" style="gap:2px"><div class="sec-head"><h2 class="th" style="margin:0">Recent activity</h2><span class="caption">CDT</span><span class="spacer"></span>${s.list.length > 3 ? `<button class="link link-row small" type="button">See all ${s.list.length}</button>` : ''}</div>${actList(recent)}</section>
   </main>`;
 }
-boot('B', 'the chain from site to awards, with the broken link opened; setup fills the chain in; activity behind "See all". How the raid was chosen sits under the Awards row (revision 4).', render);
+boot('B', 'the chain from site to awards, with the broken link opened; setup fills the chain in; activity behind "See all". How the raid was chosen sits under the Awards row (revision 4). The site’s problems list opens inside the Awards row, newest two, with “See all” for the whole list (revision 5).', render);
 </script>
 </body></html>
