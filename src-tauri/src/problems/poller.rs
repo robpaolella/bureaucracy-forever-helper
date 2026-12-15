@@ -8,7 +8,9 @@ use crate::key::{HelperKey, SecretStore, Site, SiteClient};
 use crate::raids::{Raid, RaidsView};
 use crate::savedvars::Reading;
 use crate::upload::{Refused, SyncStatus};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -48,10 +50,29 @@ impl Default for Timing {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct StoredRaid {
     raid: ProblemRaid,
     ends_at: i64,
+}
+
+fn load_history(path: &Path) -> HashMap<String, StoredRaid> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+fn save_history(path: &Path, history: &HashMap<String, StoredRaid>) {
+    let Ok(bytes) = serde_json::to_vec(history) else {
+        return;
+    };
+    let temp = path.with_extension("tmp");
+    if std::fs::write(&temp, bytes)
+        .and_then(|()| std::fs::rename(temp, path))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(path.with_extension("tmp"));
+    }
 }
 
 #[derive(Default)]
@@ -64,6 +85,8 @@ struct Shared {
     control: Mutex<Control>,
     wake: Condvar,
     view: Mutex<ProblemsView>,
+    history: Mutex<HashMap<String, StoredRaid>>,
+    history_path: PathBuf,
 }
 impl Shared {
     fn control(&self) -> MutexGuard<'_, Control> {
@@ -85,10 +108,14 @@ impl Shared {
         }
         control.refresh = false;
     }
-    fn wait_until_visible(&self) {
+    fn wait_hidden(&self, wait: Duration) {
         let mut control = self.control();
-        while !control.stopped && !control.visible {
-            control = self.wake.wait(control).unwrap_or_else(|e| e.into_inner());
+        if !control.stopped && !control.visible {
+            control = self
+                .wake
+                .wait_timeout(control, wait)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
         control.refresh = false;
     }
@@ -101,6 +128,8 @@ pub struct Inputs<P, R, L, O, N> {
     pub readings: L,
     pub own_refusals: O,
     pub now: N,
+    /// App-data file retaining current raid timing across helper restarts.
+    pub history_path: PathBuf,
 }
 
 /// The running poller. It makes no calls while the window is hidden.
@@ -124,10 +153,13 @@ impl Poller {
         O: Fn(&[Reading]) -> Vec<OwnRefusal> + Send + 'static,
         N: Fn() -> i64 + Send + 'static,
     {
+        let history_path = inputs.history_path.clone();
         let shared = Arc::new(Shared {
             control: Mutex::default(),
             wake: Condvar::new(),
             view: Mutex::new(ProblemsView::default()),
+            history: Mutex::new(load_history(&history_path)),
+            history_path,
         });
         let thread = {
             let shared = Arc::clone(&shared);
@@ -193,24 +225,35 @@ fn run<S, P, R, L, O, N>(
         readings,
         own_refusals,
         now,
+        ..
     } = inputs;
-    let mut known = HashMap::new();
     loop {
-        {
+        let visible = {
             let control = shared.control();
             if control.stopped {
                 return;
             }
-            if !control.visible {
-                drop(control);
-                shared.wait_until_visible();
-                continue;
-            }
-        }
+            control.visible
+        };
+        // Keep timing data fresh even while hidden, but never call the problems endpoint.
         let current = raids();
-        remember_raids(&mut known, &current.raids);
+        {
+            let mut history = shared.history.lock().unwrap_or_else(|e| e.into_inner());
+            remember_raids(&mut history, &current.raids);
+            history.retain(|_, raid| now() <= raid.ends_at + KEEP_AFTER_END);
+            save_history(&shared.history_path, &history);
+        }
+        if !visible {
+            shared.wait_hidden(timing.tick);
+            continue;
+        }
         let readings = readings();
-        let selected = select_raids(&current.raids, &known, &readings, now());
+        let history = shared
+            .history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let selected = select_raids(&current.raids, &history, &readings, now());
         let (site, key) = engine.upload_target();
         let inputs = match key {
             Ok(Some(key)) => selected

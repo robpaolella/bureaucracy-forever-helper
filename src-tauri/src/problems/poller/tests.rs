@@ -131,6 +131,8 @@ fn reads_on_open_each_tick_and_after_upload_but_never_while_hidden() {
             readings: Vec::new,
             own_refusals: |_: &[Reading]| Vec::new(),
             now: || 1,
+            history_path: std::env::temp_dir()
+                .join(format!("bf-problems-history-{}", std::process::id())),
         },
         Timing {
             tick: Duration::from_millis(30),
@@ -152,6 +154,19 @@ fn reads_on_open_each_tick_and_after_upload_but_never_while_hidden() {
     wait_for(|| *calls.lock().unwrap() > before);
     poller.stop();
     poller.join();
+}
+
+#[test]
+fn saves_current_raid_timing_for_a_restart_while_the_window_is_hidden() {
+    let path =
+        std::env::temp_dir().join(format!("bf-problems-history-save-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut history = HashMap::new();
+    remember_raids(&mut history, &[raid("r", 100, 60)]);
+    save_history(&path, &history);
+    let restored = load_history(&path);
+    assert_eq!(restored["r"].ends_at, 3_700);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]

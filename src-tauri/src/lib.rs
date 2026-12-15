@@ -181,6 +181,7 @@ pub fn run() {
                         problems::poller::own_refusals(readings, &problems_runner.status())
                     },
                     now: || chrono::Utc::now().timestamp(),
+                    history_path: data_dir.join("problems-raids.json"),
                 },
                 problems::poller::Timing::default(),
                 move |view| {

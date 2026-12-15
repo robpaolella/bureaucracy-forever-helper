@@ -5,7 +5,7 @@ use crate::key::{Refusal, Site};
 use crate::raids::Raid;
 use crate::savedvars::Reading;
 use crate::upload::Refused;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -84,7 +84,7 @@ pub enum ProblemsFailure {
 
 /// The raid details the problems view keeps, including cancelled raids that the normal
 /// upcoming-raids list omits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemRaid {
     pub id: String,
