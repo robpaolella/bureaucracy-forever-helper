@@ -3,7 +3,7 @@ use crate::key::{HelperKey, KeyEngine, SecretStore, Site, StoreError};
 use crate::raids::{RaidsState, RaidsView};
 use crate::savedvars::{Reading, Selection};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 fn raid(id: &str, start: i64, duration: i64) -> Raid {
@@ -48,6 +48,18 @@ fn selects_reserves_raids_and_the_last_awarded_raid_through_twelve_hours_after_i
             ends_at: 3_600,
         },
     );
+    known.insert(
+        "ended-cancelled".into(),
+        StoredRaid {
+            raid: ProblemRaid {
+                id: "ended-cancelled".into(),
+                name: "Cancelled raid".into(),
+                starts_at: 0,
+                cancelled: true,
+            },
+            ends_at: 3_600,
+        },
+    );
     let readings = vec![reading("last", 50), reading("older", 40)];
     assert_eq!(
         select_raids(&current, &known, &readings, 3_600 + KEEP_AFTER_END)
@@ -63,6 +75,13 @@ fn selects_reserves_raids_and_the_last_awarded_raid_through_twelve_hours_after_i
             .collect::<Vec<_>>(),
         ["upcoming", "cancelled"]
     );
+
+    let ended = vec![reading("ended-cancelled", 60)];
+    let selected = select_raids(&[], &known, &ended, 3_600 + KEEP_AFTER_END);
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].id, "ended-cancelled");
+    assert!(selected[0].cancelled);
+    assert!(select_raids(&[], &known, &ended, 3_601 + KEEP_AFTER_END).is_empty());
 }
 
 #[derive(Default)]
@@ -98,6 +117,22 @@ impl ProblemsSource for Source {
         })
     }
 }
+struct ScriptedSource(Mutex<VecDeque<Result<super::super::ProblemsAnswer, ProblemsFailure>>>);
+impl ProblemsSource for ScriptedSource {
+    fn problems(
+        &self,
+        _: Site,
+        _: &HelperKey,
+        _: &str,
+    ) -> Result<super::super::ProblemsAnswer, ProblemsFailure> {
+        self.0
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(ProblemsFailure::TryLater { retry_after: None }))
+    }
+}
+
 fn engine() -> Engine<Store> {
     let path = std::env::temp_dir().join(format!("bf-problems-poller-{}", std::process::id()));
     Engine::new(KeyEngine::open(
@@ -166,6 +201,59 @@ fn saves_current_raid_timing_for_a_restart_while_the_window_is_hidden() {
     save_history(&path, &history);
     let restored = load_history(&path);
     assert_eq!(restored["r"].ends_at, 3_700);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn emits_a_stale_retained_view_after_a_failed_read() {
+    let views = Arc::new(Mutex::new(Vec::new()));
+    let source = ScriptedSource(Mutex::new(VecDeque::from([
+        Ok(super::super::ProblemsAnswer {
+            raid: "r".into(),
+            generated: 1_000,
+            rejected: vec![super::super::SiteProblem {
+                id: "refused".into(),
+                code: Some("unknown-character".into()),
+                kind: "award".into(),
+                key: None,
+                at: 900,
+            }],
+            pending: vec![],
+        }),
+        Err(ProblemsFailure::TryLater { retry_after: None }),
+    ])));
+    let path =
+        std::env::temp_dir().join(format!("bf-problems-history-stale-{}", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let poller = Poller::start(
+        engine(),
+        Inputs {
+            source,
+            raids: || RaidsView {
+                state: RaidsState::Fresh,
+                raids: vec![raid("r", 1, 60)],
+            },
+            readings: Vec::new,
+            own_refusals: |_: &[Reading]| Vec::new(),
+            now: || 1,
+            history_path: path.clone(),
+        },
+        Timing {
+            tick: Duration::from_millis(20),
+        },
+        {
+            let views = Arc::clone(&views);
+            move |view| views.lock().unwrap().push(view.clone())
+        },
+    );
+    poller.set_visible(true);
+    wait_for(|| views.lock().unwrap().len() >= 2);
+    poller.stop();
+    poller.join();
+    let views = views.lock().unwrap();
+    assert_eq!(views[1].raids, views[0].raids);
+    assert_eq!(views[1].checked_at, Some(1_000));
+    assert_eq!(views[1].stale_at, Some(1_000));
     let _ = std::fs::remove_file(path);
 }
 
