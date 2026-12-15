@@ -336,6 +336,16 @@ fn add_record(records: &mut HashMap<String, Value>, record: &Value) {
         add_record(records, award);
     }
 }
+fn named_source(value: &Value) -> Option<&Value> {
+    if value["item"].is_i64() && value["char"].is_string() {
+        Some(value)
+    } else {
+        value
+            .get("award")
+            .filter(|award| award["item"].is_i64() && award["char"].is_string())
+    }
+}
+
 fn named(
     record: &SiteProblem,
     kind: ProblemKind,
@@ -343,10 +353,19 @@ fn named(
     names: &Names,
     site: Site,
 ) -> ProblemRecord {
+    // An operation is indexed by its own id, but void/confirm records carry no award
+    // details. Prefer a source that can name the line, then follow its award key.
     let source = names
         .records
         .get(&record.id)
-        .or_else(|| record.key.as_ref().and_then(|key| names.records.get(key)));
+        .and_then(named_source)
+        .or_else(|| {
+            record
+                .key
+                .as_ref()
+                .and_then(|key| names.records.get(key))
+                .and_then(named_source)
+        });
     let item_id = source.and_then(|v| v["item"].as_i64());
     let item = item_id.map(|id| {
         names

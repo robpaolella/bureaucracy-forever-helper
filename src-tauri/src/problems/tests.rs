@@ -168,6 +168,55 @@ fn names_records_marks_ours_and_uses_unknown_item_and_unnamed_words() {
 }
 
 #[test]
+fn names_pending_and_refused_operations_from_the_award_they_name() {
+    let mut saved = reading(vec![award("award-1", 16805, "Ana Vale", "Rae Quill")]);
+    saved.operations.insert("r1".into(), vec![
+        json!({ "id": "void-1", "type": "void", "key": "award-1" }),
+        json!({ "id": "confirm-1", "type": "confirm", "key": "award-1" }),
+        json!({ "id": "replace-1", "type": "replace", "key": "award-1", "award": { "id": "award-2", "item": 16805, "char": "Bo Marsh", "sender": "Rae Quill" } }),
+    ]);
+    let view = build(
+        vec![input(Ok(answer(
+            vec![
+                SiteProblem {
+                    id: "void-1".into(),
+                    code: Some("key-conflict".into()),
+                    kind: "void".into(),
+                    key: Some("award-1".into()),
+                    at: 900,
+                },
+                SiteProblem {
+                    id: "replace-1".into(),
+                    code: Some("key-conflict".into()),
+                    kind: "replace".into(),
+                    key: Some("award-1".into()),
+                    at: 800,
+                },
+            ],
+            vec![
+                pending("void-1", "void", 300),
+                pending("confirm-1", "confirm", 200),
+            ],
+        )))],
+        &[saved],
+        &[],
+        &ProblemsView::default(),
+    );
+    let records = &view.raids[0].records;
+    assert!(records.iter().all(|record| !record.unnamed));
+    assert_eq!(
+        records[0].item.as_deref(),
+        Some("Bindings of the Windseeker")
+    );
+    assert_eq!(records[1].character.as_deref(), Some("Bo Marsh"));
+    assert_eq!(
+        records[2].reason,
+        "A void of Bindings of the Windseeker to Ana Vale, until the award reaches the site."
+    );
+    assert_eq!(records[3].reason, "The game's confirmation of Bindings of the Windseeker to Ana Vale, until the award reaches the site.");
+}
+
+#[test]
 fn covers_every_refusal_code_and_each_waiting_type() {
     let codes = [
         (
